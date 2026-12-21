@@ -12,6 +12,11 @@ export const DATASETS = {
   pluto: { id: "64uk-42ks", name: "Primary Land Use Tax Lot Output (PLUTO)", agency: "DCP" },
   ntas: { id: "9nt8-h7nd", name: "2020 Neighborhood Tabulation Areas", agency: "DCP" },
   districts: { id: "5crt-au7u", name: "Community Districts", agency: "DCP" },
+  facilities: { id: "ji82-xba5", name: "Facilities Database", agency: "DCP" },
+  landmarks: { id: "buis-pvji", name: "Individual Landmark Sites", agency: "LPC" },
+  parks: { id: "enfh-gkve", name: "Parks Properties", agency: "NYC Parks" },
+  heat: { id: "4mhf-duep", name: "Heat Vulnerability Index Rankings", agency: "DOHMH" },
+  zctas: { id: "pri4-ifjk", name: "Modified ZIP Code Tabulation Areas", agency: "DOHMH" },
 } as const;
 
 export const datasetPage = (id: string) => `https://data.cityofnewyork.us/d/${id}`;
@@ -72,7 +77,57 @@ export interface ViolationBuilding {
   nta: string;
 }
 
-export type HousingFeature = AffordableBuilding | ResidentialBuilding | ViolationBuilding;
+export interface Facility {
+  kind: "facility";
+  id: string;
+  name: string;
+  address: string;
+  lat: number;
+  lng: number;
+  /** FacDB facility group, e.g. "HEALTH CARE". Mapped to app categories in bronxLayers.ts. */
+  group: string;
+  subgroup: string;
+  type: string;
+  operator: string;
+  /** "Public" (government-run) or "Non-public" (nonprofit or private). */
+  operatorType: string;
+  oversight: string;
+  capacity: string;
+  nta: string;
+}
+
+export interface Landmark {
+  kind: "landmark";
+  id: string;
+  name: string;
+  alsoKnownAs: string;
+  address: string;
+  lat: number;
+  lng: number;
+  lpNumber: string;
+  designated: string;
+  category: string;
+  reportUrl: string;
+  nta: string;
+}
+
+export interface ParkProps {
+  name: string;
+  propNum: string;
+  acres: number;
+  category: string;
+  subcategory: string;
+  address: string;
+}
+
+export interface HeatProps {
+  zip: string;
+  label: string;
+  /** NYC Heat Vulnerability Index: 1 (lowest risk) to 5 (highest). */
+  hvi: number;
+}
+
+export type HousingFeature = AffordableBuilding | ResidentialBuilding | ViolationBuilding | Facility | Landmark;
 
 export interface AreaProps {
   code: string;
@@ -186,6 +241,104 @@ export async function loadCommunityDistricts(): Promise<AreaCollection> {
       properties: { code: f.properties.boro_cd, name: `Bronx CD ${Number(f.properties.boro_cd) - 200}`, residential: true },
     })),
   };
+}
+
+/** Community facilities (FacDB) in the given groups, e.g. schools, health care, human services. */
+export async function loadFacilities(groups: string[]): Promise<Facility[]> {
+  type Row = Record<string, string | undefined>;
+  const list = groups.map((g) => `'${g.replace(/'/g, "''")}'`).join(",");
+  const rows = await soda<Row[]>(DATASETS.facilities.id, {
+    $select: "uid,facname,address,latitude,longitude,facgroup,facsubgrp,factype,opname,optype,overagency,capacity,captype,nta2020",
+    $where: `boro='BRONX' AND facgroup in (${list}) AND latitude IS NOT NULL`,
+    $limit: "20000",
+  });
+  return rows.map((r, i) => ({
+    kind: "facility",
+    id: r.uid || `f-${i}`,
+    name: titleCase(r.facname || "Unnamed facility"),
+    address: titleCase(r.address || ""),
+    lat: num(r.latitude),
+    lng: num(r.longitude),
+    group: r.facgroup || "",
+    subgroup: titleCase(r.facsubgrp || ""),
+    type: titleCase(r.factype || ""),
+    operator: r.opname || "",
+    operatorType: r.optype || "",
+    oversight: r.overagency || "",
+    capacity: r.capacity ? `${r.capacity} ${r.captype ?? ""}`.trim() : "",
+    nta: r.nta2020 || "",
+  }));
+}
+
+export async function loadLandmarks(): Promise<Landmark[]> {
+  type Row = Record<string, string | undefined>;
+  const rows = await soda<Row[]>(DATASETS.landmarks.id, {
+    $select: "lpc_name,lpc_lpnumb,lpc_altern,address,desdate,landmarkty,url_report,latitude,longitude,nta2020",
+    $where: "borough='BX' AND latitude IS NOT NULL",
+    $limit: "2000",
+  });
+  return rows.map((r, i) => ({
+    kind: "landmark",
+    id: r.lpc_lpnumb || `lm-${i}`,
+    name: r.lpc_name || "Landmark",
+    alsoKnownAs: (r.lpc_altern || "").replace(/^also known as\s*/i, ""),
+    address: r.address || "",
+    lat: num(r.latitude),
+    lng: num(r.longitude),
+    lpNumber: r.lpc_lpnumb || "",
+    designated: r.desdate?.slice(0, 10) || "",
+    category: r.landmarkty || "Individual Landmark",
+    reportUrl: r.url_report || "",
+    nta: r.nta2020 || "",
+  }));
+}
+
+export async function loadParks(): Promise<GeoJSON.FeatureCollection<Polygonal, ParkProps>> {
+  const fc = await soda<GeoJSON.FeatureCollection<Polygonal, Record<string, string>>>(
+    DATASETS.parks.id,
+    { borough: "X", $limit: "2000" },
+    "geojson",
+  );
+  return {
+    type: "FeatureCollection",
+    features: fc.features
+      .filter((f) => f.geometry)
+      .map((f) => ({
+        ...f,
+        properties: {
+          name: f.properties.signname || f.properties.name311 || "Park",
+          propNum: f.properties.gispropnum || "",
+          acres: num(f.properties.acres),
+          category: f.properties.typecategory || "",
+          subcategory: f.properties.subcategory || "",
+          address: f.properties.address || f.properties.location || "",
+        },
+      })),
+  };
+}
+
+/** Bronx ZIP code areas joined to the Heat Vulnerability Index. */
+export async function loadHeat(): Promise<GeoJSON.FeatureCollection<Polygonal, HeatProps>> {
+  const [zips, hvi] = await Promise.all([
+    soda<GeoJSON.FeatureCollection<Polygonal, Record<string, string>>>(
+      DATASETS.zctas.id,
+      { $where: "modzcta like '104%'", $limit: "100" },
+      "geojson",
+    ),
+    soda<{ zcta20: string; hvi: string }[]>(DATASETS.heat.id, { $where: "zcta20 like '104%'", $limit: "100" }),
+  ]);
+  const byZip = new Map(hvi.map((r) => [r.zcta20, num(r.hvi)]));
+  return {
+    type: "FeatureCollection",
+    features: zips.features.map((f) => ({
+      ...f,
+      properties: { zip: f.properties.modzcta, label: f.properties.label || f.properties.modzcta, hvi: byZip.get(f.properties.modzcta) ?? 0 },
+    })),
+  };
+}
+
+function titleCase(s: string) {
+  return s.toLowerCase().replace(/\b([a-z])/g, (c) => c.toUpperCase()).replace(/\b(Ps|Is|Ms|Jhs|Hs|Llc|Inc|Nyc|Ymca|Cuny)\b/g, (w) => w.toUpperCase());
 }
 
 /* --------------------------------------------------- spatial aggregation */

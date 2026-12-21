@@ -5,12 +5,52 @@ import type {
   AreaCollection,
   AreaProps,
   AreaStats,
+  Facility,
+  HeatProps,
+  Landmark,
+  ParkProps,
   Polygonal,
   ResidentialBuilding,
   ViolationBuilding,
 } from "./nycOpenData";
 
 export type RGBA = [number, number, number, number];
+
+/* ------------------------------------------ community-service categories */
+
+/** App categories built from NYC Facilities Database (FacDB) facility groups. */
+export const CATEGORIES: { key: string; label: string; groups: string[]; color: RGBA }[] = [
+  { key: "schools", label: "Schools (K–12)", groups: ["SCHOOLS (K-12)"], color: [66, 133, 244, 255] },
+  { key: "daycare", label: "Day care & pre-K", groups: ["DAY CARE AND PRE-KINDERGARTEN"], color: [52, 199, 140, 255] },
+  { key: "youth", label: "Youth services & camps", groups: ["YOUTH SERVICES", "CAMPS"], color: [34, 200, 230, 255] },
+  { key: "child", label: "Child & family welfare", groups: ["CHILD SERVICES AND WELFARE"], color: [236, 72, 153, 255] },
+  { key: "health", label: "Health care", groups: ["HEALTH CARE"], color: [239, 68, 68, 255] },
+  { key: "human", label: "Human services", groups: ["HUMAN SERVICES"], color: [168, 85, 247, 255] },
+  {
+    key: "adult",
+    label: "Adult & higher education",
+    groups: ["ADULT SERVICES", "HIGHER EDUCATION", "VOCATIONAL AND PROPRIETARY SCHOOLS"],
+    color: [234, 179, 8, 255],
+  },
+  { key: "culture", label: "Libraries & culture", groups: ["LIBRARIES", "CULTURAL INSTITUTIONS"], color: [249, 115, 22, 255] },
+  { key: "historic", label: "Historical sites", groups: ["HISTORICAL SITES"], color: [176, 137, 90, 255] },
+  { key: "safety", label: "Emergency & public safety", groups: ["EMERGENCY SERVICES", "PUBLIC SAFETY"], color: [148, 163, 184, 255] },
+];
+export const ALL_FACILITY_GROUPS = CATEGORIES.flatMap((c) => c.groups);
+const GROUP_TO_CATEGORY = new Map(CATEGORIES.flatMap((c) => c.groups.map((g) => [g, c] as const)));
+export const categoryOf = (f: Facility) => GROUP_TO_CATEGORY.get(f.group);
+
+export const LANDMARK_RING: RGBA = [214, 120, 24, 255];
+export const PARK_FILL: RGBA = [46, 160, 67, 150];
+
+/** Heat Vulnerability Index 1 (low) to 5 (high). */
+export const HEAT_COLORS: RGBA[] = [
+  [255, 237, 160, 110],
+  [254, 204, 92, 130],
+  [253, 141, 60, 150],
+  [240, 59, 32, 165],
+  [189, 0, 38, 180],
+];
 
 /* ----------------------------------------------------------- color keys */
 
@@ -81,11 +121,26 @@ export function rampColor(value: number, breaks: number[]): RGBA {
 
 /* ------------------------------------------------------------ layers */
 
+export type LayerKey =
+  | "facilities"
+  | "landmarks"
+  | "parks"
+  | "neighborhoods"
+  | "districts"
+  | "heat"
+  | "affordable"
+  | "residential"
+  | "violations";
+
 export interface LayerInputs {
-  visible: Record<"affordable" | "residential" | "violations" | "neighborhoods" | "districts", boolean>;
+  visible: Record<LayerKey, boolean>;
   affordable: AffordableBuilding[];
   residential: ResidentialBuilding[];
   violations: ViolationBuilding[];
+  facilities: Facility[];
+  landmarks: Landmark[];
+  parks: GeoJSON.FeatureCollection<Polygonal, ParkProps> | null;
+  heat: GeoJSON.FeatureCollection<Polygonal, HeatProps> | null;
   neighborhoods: AreaCollection | null;
   districts: AreaCollection | null;
   stats: Map<string, AreaStats>;
@@ -120,6 +175,40 @@ export function buildLayers(i: LayerInputs): Layer[] {
           getLineColor: i.selectedId,
           getLineWidth: i.selectedId,
         },
+      }),
+    );
+  }
+
+  if (i.heat && i.visible.heat) {
+    layers.push(
+      new GeoJsonLayer<HeatProps>({
+        id: "heat",
+        data: i.heat,
+        pickable: true,
+        filled: true,
+        stroked: true,
+        getFillColor: (f) => (f.properties.hvi ? HEAT_COLORS[f.properties.hvi - 1] : [0, 0, 0, 0]),
+        getLineColor: [255, 255, 255, 120],
+        getLineWidth: 1,
+        lineWidthUnits: "pixels",
+      }),
+    );
+  }
+
+  if (i.parks && i.visible.parks) {
+    layers.push(
+      new GeoJsonLayer<ParkProps>({
+        id: "parks",
+        data: i.parks,
+        pickable: true,
+        filled: true,
+        stroked: true,
+        getFillColor: PARK_FILL,
+        getLineColor: [120, 220, 130, 200],
+        getLineWidth: 1,
+        lineWidthUnits: "pixels",
+        autoHighlight: true,
+        highlightColor: [140, 240, 150, 120],
       }),
     );
   }
@@ -171,6 +260,49 @@ export function buildLayers(i: LayerInputs): Layer[] {
         getLineColor: [120, 0, 10, 220],
         lineWidthMinPixels: 0.5,
         getFillColor: VIOLATION_COLOR,
+      }),
+    );
+  }
+
+  if (i.visible.facilities) {
+    layers.push(
+      new ScatterplotLayer<Facility>({
+        id: "facilities",
+        data: i.facilities,
+        pickable: true,
+        autoHighlight: true,
+        highlightColor: [255, 255, 255, 255],
+        getPosition: (d) => [d.lng, d.lat],
+        radiusUnits: "pixels",
+        getRadius: (d) => (d.id === i.selectedId ? 9 : 5),
+        stroked: true,
+        lineWidthUnits: "pixels",
+        getLineWidth: 1.5,
+        getLineColor: [255, 255, 255, 230],
+        getFillColor: (d) => categoryOf(d)?.color ?? [200, 200, 200, 255],
+        updateTriggers: { getRadius: i.selectedId },
+      }),
+    );
+  }
+
+  if (i.visible.landmarks) {
+    // White disc with an orange ring, drawn on top of everything else.
+    layers.push(
+      new ScatterplotLayer<Landmark>({
+        id: "landmarks",
+        data: i.landmarks,
+        pickable: true,
+        autoHighlight: true,
+        highlightColor: [255, 220, 150, 255],
+        getPosition: (d) => [d.lng, d.lat],
+        radiusUnits: "pixels",
+        getRadius: (d) => (d.id === i.selectedId ? 12 : 8),
+        stroked: true,
+        lineWidthUnits: "pixels",
+        getLineWidth: 3,
+        getLineColor: LANDMARK_RING,
+        getFillColor: [255, 255, 255, 255],
+        updateTriggers: { getRadius: i.selectedId },
       }),
     );
   }

@@ -101,6 +101,15 @@ This is a live housing map of the Bronx built from **NYC Open Data**, queried di
 | Hazardous conditions | HPD *Housing Maintenance Code Violations* (`wvxf-dwi5`), open Class C, grouped per building on the server | red circles sized by violation count |
 | Neighborhoods | DCP *2020 NTAs* (`9nt8-h7nd`) | shaded by a chosen metric, computed in the browser by matching each point to its neighborhood |
 | Community districts | DCP *Community Districts* (`5crt-au7u`) | gold outlines |
+| Community service sites, in 10 categories with All/None and an operator filter | DCP *Facilities Database* (`ji82-xba5`) | colored dots, one color per category |
+| Landmarks | LPC *Individual Landmark Sites* (`buis-pvji`) | white markers with an orange ring, plus an info card |
+| Parks | NYC Parks *Parks Properties* (`enfh-gkve`) | green polygons |
+| ZIP codes by heat vulnerability | DOHMH *Heat Vulnerability Index* (`4mhf-duep`) + *MODZCTA* (`pri4-ifjk`) | shaded 1–5 |
+
+**Google Earth / Earth Studio bridge.** Earth Studio has no API, so the hand-off is file based (`src/lib/earthExport.ts`):
+- **KML of visible layers** opens in Google Earth.
+- **Earth Studio shot list** (CSV) has coordinates, camera range, altitude, heading, tilt, the suggested Earth Studio template, and a Google Earth link for every neighborhood and landmark. Build the projects in Earth Studio, render them, then publish with `earth-studio/publish-flyover.sh`.
+- Every info card has **Open in Google Earth**.
 
 The page also has search (address, project, owner or neighborhood), filters, a neighborhood tour, a reset view, building and neighborhood detail cards with zoning (ZoLa) links, and a photorealistic 3D view of any building. The map is Google's vector map with deck.gl layers drawn on top (`src/pages/BronxHousing.tsx`, `src/lib/nycOpenData.ts`, `src/lib/bronxLayers.ts`).
 
