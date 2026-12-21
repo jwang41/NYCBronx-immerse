@@ -1,0 +1,15 @@
+Build "Heritage Immerse", an immersive website for exploring historical sites (React + Tailwind). Dark theme: background #0f0d0a, parchment text #f3ead8, gold accent #c9a227, serif headings "Cormorant Garamond", body "Inter".
+
+PAGES
+1. Home "/": title "Fly through world history"; a Google Map (hybrid satellite) with a gold pin per site; region filter chips (All, North America, South America, Europe, Asia, Africa) synced to ?region=; a grid of site cards (number, period and culture, name and native name, summary, location, "Enter the immersive story").
+2. Site page "/site/:slug":
+ - Full-screen hero: autoplay muted looping flyover video from {VITE_MEDIA_BASE_URL}/flyovers/{slug}/flyover.mp4 with poster.jpg and a small "Google Earth" attribution. If there is no video, show a live orbiting Google Maps Photorealistic 3D map (Maps JavaScript API v=beta, maps3d library, Map3DElement, mode SATELLITE, flyCameraAround).
+ - Scrollytelling: 4 story chapters on the left; a sticky 3D map on the right that flies (flyCameraTo) to each chapter's camera pose {range, tilt, heading} as the chapter scrolls into view; progress dots; Orbit and Recenter buttons.
+ - Top bar: Back to map, "Narrate" (reads the active chapter with speechSynthesis), "Auto tour" (auto-scrolls chapters every 10 seconds).
+ - Street View section: nearest outdoor panorama within 1500 m (StreetViewService.getPanorama).
+ - Footer "Next journey" link to the next site.
+3. Floating "Ask the guide" chat with suggested questions that answers questions about the current site using Lovable Cloud AI (edge function). Keep answers under 150 words and historically accurate.
+
+DATA: put all sites in src/data/sites.ts with slug, name, nativeName, period, culture, region, location, lat, lng, summary, camera, and 4 historically accurate chapters each (kicker, title, body, camera). Sites: Angkor Wat (Siem Reap, Cambodia; Early 12th century; 13.4125, 103.867); Machu Picchu (Cusco Region, Peru; c. 1450; -13.1631, -72.545); Colosseum (Rome, Italy; 70–80 AD; 41.8902, 12.4922); Great Pyramid of Giza (Giza, Egypt; c. 2560 BC; 29.9792, 31.1342); Taj Mahal (Agra, Uttar Pradesh, India; 1632–1653; 27.1751, 78.0421); Acropolis of Athens (Athens, Greece; 5th century BC; 37.9715, 23.7257); Statue of Liberty (Liberty Island, New York Harbor, NY, USA; 1886; 40.6892, -74.0445); Ellis Island (Ellis Island, New York Harbor, USA; 1892–1954; 40.6995, -74.0396); Brooklyn Bridge (East River, Manhattan–Brooklyn, NY, USA; 1869–1883; 40.7061, -73.9969); Grand Central Terminal (89 E 42nd St, Manhattan, NY, USA; 1913; 40.7527, -73.9772); Empire State Building (20 W 34th St, Manhattan, NY, USA; 1930–1931; 40.7484, -73.9857).
+
+Read the Google Maps browser key from VITE_GOOGLE_MAPS_API_KEY and show a friendly notice in each map panel when it is missing. On mobile, the 3D map sticks to the top 45% of the screen above the chapters.
