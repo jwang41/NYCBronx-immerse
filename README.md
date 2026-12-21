@@ -1,0 +1,95 @@
+# Heritage Immerse
+
+An immersive web app for exploring historical sites. Each site combines:
+
+| Layer | Powered by | Where |
+|---|---|---|
+| Cinematic opening flyover | **Google Earth Studio**, rendered and hosted on **Cloud Storage** | `FlyoverHero.tsx`, `earth-studio/` |
+| Live 3D camera that moves as you scroll the story | **Google Maps Photorealistic 3D Tiles** (`gmp-map-3d`) | `Map3DView.tsx` |
+| 360° panorama at ground level | **Google Street View** | `StreetView.tsx` |
+| World map with site pins and region filter | **Maps JavaScript API** | `WorldMap.tsx` |
+| "Ask the guide" chat | **Gemini on Vertex AI**, served from **Cloud Run** | `server/`, `GuideChat.tsx` |
+| Frontend editing and hosting | **Lovable** (Vite + React + TypeScript + Tailwind) | `src/` |
+
+Each site page also offers **Auto tour**, which scrolls through the chapters automatically, and **Narrate**, which reads them aloud with browser text-to-speech.
+
+```
+heritage-immerse/
+├─ src/                    React app (Lovable-compatible)
+│  ├─ data/sites.json      ← all content: sites, chapters, 3D camera poses
+│  ├─ components/          WorldMap, Map3DView, FlyoverHero, StreetView, GuideChat, SiteCard
+│  └─ pages/               Home (map + cards), SitePage (scrollytelling)
+├─ server/                 Cloud Run API → Gemini (Vertex AI)
+└─ earth-studio/           shot list, GCP setup, frames→MP4→Cloud Storage publisher
+```
+
+---
+
+## 1. Google Cloud setup (one time)
+
+```bash
+gcloud auth login
+./earth-studio/setup-gcp.sh <PROJECT_ID> <BUCKET_NAME> us-central1
+```
+
+This enables the required APIs, creates a public-read media bucket with CORS, and grants Cloud Run access to Vertex AI. Next, create a **browser API key** under *Google Maps Platform → Keys & Credentials*. Restrict it by HTTP referrer (`localhost:8080/*`, `*.lovable.app/*`, your domain) and by API.
+
+## 2. Make the flyovers in Google Earth Studio
+
+Earth Studio has no API; you create each project in the browser at https://earth.google.com/studio.
+
+```bash
+node earth-studio/shotlist.mjs            # coordinates and orbit settings for every site
+node earth-studio/shotlist.mjs angkor-wat # one site
+```
+
+For each site:
+1. **New Project → Quick Start → Orbit**. Paste the coordinates from the shot list and set the radius, altitude and 20 s duration.
+2. **Render** at 1920×1080, JPEG frames, with *attribution on*. Unzip the download.
+3. Publish it:
+   ```bash
+   export HERITAGE_BUCKET=<BUCKET_NAME>
+   ./earth-studio/publish-flyover.sh angkor-wat ~/Downloads/angkor-wat/footage
+   ```
+   This encodes a streaming-ready H.264 `flyover.mp4` and a `poster.jpg`, then uploads both to `gs://BUCKET/flyovers/angkor-wat/`. It needs `ffmpeg` and `gcloud`.
+
+Sites without a published flyover automatically fall back to a live orbit over Photorealistic 3D Tiles, so the app works before you render anything.
+
+> Earth Studio terms: footage must keep the on-screen Google Earth attribution. The app also overlays it. Check the current Earth Studio terms before any commercial use.
+
+## 3. Deploy the AI guide to Cloud Run
+
+```bash
+cd server
+npm install
+npm run deploy -- --project <PROJECT_ID> \
+  --set-env-vars GOOGLE_CLOUD_PROJECT=<PROJECT_ID>,GOOGLE_CLOUD_LOCATION=us-central1,ALLOWED_ORIGINS="https://*.lovable.app,http://localhost:8080"
+```
+
+Optional: `GUIDE_MODEL` sets the Gemini model; the default is `gemini-2.5-flash`. The service only answers about sites in `sites.json`, validates input, and rate-limits each IP address.
+
+Local run: `gcloud auth application-default login`, then `GOOGLE_CLOUD_PROJECT=<id> npm run dev` (port 8081; Vite proxies `/api` to it).
+
+## 4. Run the frontend locally
+
+```bash
+cp .env.example .env.local
+npm install
+npm run dev
+```
+
+Fill in the key, bucket URL and guide URL in `.env.local`, then open http://localhost:8080.
+
+## 5. Bring it into Lovable
+
+Lovable projects sync two ways with GitHub:
+
+1. In Lovable, create a project, then go to **Settings → GitHub → Connect** to create its repository.
+2. Clone that repository, copy this folder's contents into it (replacing Lovable's starter files), then commit and push. Lovable picks up the code.
+3. Set the `VITE_*` values. They are public, build-time values, so you can commit them in a `.env` file. Your Maps key stays protected by its referrer restriction. Never commit server credentials; the guide authenticates on Cloud Run as its service account.
+4. Keep iterating in Lovable's chat. For example: *"Add a timeline slider to SitePage that jumps between chapters"* or *"Add Petra, Jordan to sites.json with four chapters and camera poses"*.
+5. **Publish** in Lovable. Add your `*.lovable.app` or custom domain to the Maps key referrers, `ALLOWED_ORIGINS` and `earth-studio/cors.json`.
+
+## Adding a site
+
+Add an entry to `src/data/sites.json` with `slug`, coordinates, summary and chapters. Each chapter's `camera` sets where the 3D view flies: `range` is distance in metres, `tilt` is 0 for top-down up to about 80 for near-horizon, and `heading` is the compass direction. Then run `npm run sync-data` in `server/` and redeploy the guide so it knows about the new site, and render a flyover with the shot list.

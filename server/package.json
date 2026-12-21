@@ -1,0 +1,18 @@
+{
+  "name": "heritage-guide-server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "index.js",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "sync-data": "node -e \"require('fs').copyFileSync('../src/data/sites.json','sites.json')\"",
+    "start": "node index.js",
+    "dev": "npm run sync-data && node --watch index.js",
+    "deploy": "npm run sync-data && gcloud run deploy heritage-guide --source . --region us-central1 --allow-unauthenticated"
+  },
+  "dependencies": {
+    "@google/genai": "^1.30.0",
+    "express": "^4.21.2"
+  }
+}

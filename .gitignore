@@ -1,0 +1,8 @@
+node_modules
+dist
+.env
+.env.local
+earth-studio/renders
+server/node_modules
+server/dist
+*.tsbuildinfo
