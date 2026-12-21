@@ -3,8 +3,11 @@ import type { CameraPose, Site } from "@/data/sites";
 import { importLibrary, type Camera3D, type Map3DElement, type Maps3DLibrary } from "@/lib/googleMaps";
 import { MapNotice } from "./WorldMap";
 
+/** Anything with an id and a location: a heritage site or a single building. */
+type Target = Pick<Site, "slug" | "lat" | "lng">;
+
 interface Props {
-  site: Site;
+  site: Target;
   /** Camera pose to fly to; changes animate smoothly (used for scroll-driven storytelling). */
   pose: CameraPose;
   /** Start a slow continuous orbit instead of holding the pose. */
@@ -13,7 +16,7 @@ interface Props {
   showControls?: boolean;
 }
 
-const toCamera = (site: Site, pose: CameraPose): Camera3D => ({
+const toCamera = (site: Target, pose: CameraPose): Camera3D => ({
   center: { lat: site.lat, lng: site.lng, altitude: 0 },
   range: pose.range,
   tilt: pose.tilt,

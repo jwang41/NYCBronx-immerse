@@ -90,6 +90,22 @@ Lovable projects sync two ways with GitHub:
 4. Keep iterating in Lovable's chat. For example: *"Add a timeline slider to SitePage that jumps between chapters"* or *"Add Petra, Jordan to sites.json with four chapters and camera poses"*.
 5. **Publish** in Lovable. Add your `*.lovable.app` or custom domain to the Maps key referrers, `ALLOWED_ORIGINS` and `earth-studio/cors.json`.
 
+## Bronx Housing in 3D (`/bronx`)
+
+This is a live housing map of the Bronx built from **NYC Open Data**, queried directly from the browser through the Socrata API. No backend is needed.
+
+| Layer | Dataset | How it's drawn |
+|---|---|---|
+| Affordable housing | HPD *Affordable Housing Production by Building* (`hg8x-zxpr`) | 3D columns; height = affordable homes, gold = new construction, teal = preservation |
+| Buildings with 20+ homes | DCP *PLUTO* (`64uk-42ks`) | circles sized by homes, colored by era built |
+| Hazardous conditions | HPD *Housing Maintenance Code Violations* (`wvxf-dwi5`), open Class C, grouped per building on the server | red circles sized by violation count |
+| Neighborhoods | DCP *2020 NTAs* (`9nt8-h7nd`) | shaded by a chosen metric, computed in the browser by matching each point to its neighborhood |
+| Community districts | DCP *Community Districts* (`5crt-au7u`) | gold outlines |
+
+The page also has search (address, project, owner or neighborhood), filters, a neighborhood tour, a reset view, building and neighborhood detail cards with zoning (ZoLa) links, and a photorealistic 3D view of any building. The map is Google's vector map with deck.gl layers drawn on top (`src/pages/BronxHousing.tsx`, `src/lib/nycOpenData.ts`, `src/lib/bronxLayers.ts`).
+
+Optional: set `VITE_NYC_OPEN_DATA_APP_TOKEN` (free from data.cityofnewyork.us) to avoid anonymous rate limits.
+
 ## Adding a site
 
 Add an entry to `src/data/sites.json` with `slug`, coordinates, summary and chapters. Each chapter's `camera` sets where the 3D view flies: `range` is distance in metres, `tilt` is 0 for top-down up to about 80 for near-horizon, and `heading` is the compass direction. Then run `npm run sync-data` in `server/` and redeploy the guide so it knows about the new site, and render a flyover with the shot list.

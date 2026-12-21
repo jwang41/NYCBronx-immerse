@@ -9,7 +9,7 @@
     "noEmit": true,
     "skipLibCheck": true,
     "isolatedModules": true,
-    "types": ["google.maps", "vite/client"],
+    "types": ["google.maps", "vite/client", "geojson"],
     "baseUrl": ".",
     "paths": { "@/*": ["src/*"] }
   },

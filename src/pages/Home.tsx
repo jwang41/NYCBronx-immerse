@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { regions, sites, type Site } from "@/data/sites";
 import { WorldMap } from "@/components/WorldMap";
 import { SiteCard } from "@/components/SiteCard";
@@ -25,9 +25,17 @@ export default function Home() {
             {sites.length} landmarks, each told as a scrolling documentary.
           </p>
         </div>
-        <p className="text-sm text-parchment/50">
-          {sites.length} sites · {usedRegions.length} regions
-        </p>
+        <div className="flex flex-col items-end gap-3">
+          <Link
+            to="/bronx"
+            className="rounded-full border border-gold/60 px-5 py-2 text-sm font-semibold text-gold hover:bg-gold hover:text-ink"
+          >
+            New: Bronx Housing in 3D →
+          </Link>
+          <p className="text-sm text-parchment/50">
+            {sites.length} sites · {usedRegions.length} regions
+          </p>
+        </div>
       </header>
 
       <WorldMap sites={visible} onSelect={open} />
