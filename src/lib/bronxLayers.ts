@@ -5,14 +5,44 @@ import type {
   AreaCollection,
   AreaProps,
   AreaStats,
+  Crossing,
+  CrossingType,
   Facility,
   HeatProps,
   Landmark,
   ParkProps,
+  PedCrash,
   Polygonal,
   ResidentialBuilding,
   ViolationBuilding,
+  WalkLineProps,
+  WalkLines,
 } from "./nycOpenData";
+
+/* ------------------------------------------------------ pedestrian */
+
+export const CROSSING_TYPES: { type: CrossingType; label: string; color: RGBA }[] = [
+  { type: "aps", label: "Accessible signals (audible/vibrating)", color: [90, 170, 255, 255] },
+  { type: "lpi", label: "Leading pedestrian intervals", color: [70, 215, 195, 255] },
+  { type: "barnes", label: "Barnes Dance (all-way walk)", color: [255, 215, 80, 255] },
+  { type: "plaza", label: "Pedestrian plazas", color: [190, 120, 255, 255] },
+];
+export const crossingColor = (t: CrossingType): RGBA => CROSSING_TYPES.find((c) => c.type === t)?.color ?? [255, 255, 255, 255];
+export const PRIORITY_COLOR: RGBA = [255, 96, 40, 255];
+export const CRASH_COLOR: RGBA = [255, 70, 110, 200];
+export const DEATH_COLOR: RGBA = [20, 20, 20, 255];
+
+export const WALK_LINE_STYLE: Record<WalkLineProps["type"], { color: RGBA; width: number; label: string }> = {
+  demand: { color: [255, 200, 90, 220], width: 3, label: "Busiest walking streets" },
+  openStreet: { color: [80, 225, 120, 255], width: 5, label: "Open Streets (car-free hours)" },
+  corridor: { color: [255, 96, 40, 230], width: 5, label: "Vision Zero priority corridors" },
+  trail: { color: [170, 235, 120, 220], width: 2, label: "Park trails" },
+};
+const DEMAND_BY_RANK: Record<number, { color: RGBA; width: number }> = {
+  1: { color: [255, 255, 255, 255], width: 5 },
+  2: { color: [255, 225, 120, 240], width: 4 },
+  3: { color: [255, 185, 80, 200], width: 2.5 },
+};
 
 export type RGBA = [number, number, number, number];
 
@@ -79,7 +109,9 @@ export type ShadeMetric =
   | "extremelyLowUnits"
   | "hazardousViolations"
   | "hazardsPer100Units"
-  | "medianYearBuilt";
+  | "medianYearBuilt"
+  | "pedInjuries"
+  | "libraryWalkMin";
 
 export const SHADE_OPTIONS: { value: ShadeMetric; label: string; format: (v: number) => string }[] = [
   { value: "none", label: "No shading", format: String },
@@ -88,6 +120,8 @@ export const SHADE_OPTIONS: { value: ShadeMetric; label: string; format: (v: num
   { value: "hazardousViolations", label: "Open hazardous (Class C) violations", format: (v) => v.toLocaleString() },
   { value: "hazardsPer100Units", label: "Hazardous violations per 100 homes*", format: (v) => v.toFixed(1) },
   { value: "medianYearBuilt", label: "Median year built (20+ home buildings)", format: (v) => (v ? String(Math.round(v)) : "—") },
+  { value: "pedInjuries", label: "Pedestrians injured (last 2 years)", format: (v) => v.toLocaleString() },
+  { value: "libraryWalkMin", label: "Walk from affordable homes to nearest library (min)", format: (v) => (v ? `${v.toFixed(0)} min` : "—") },
 ];
 
 export function metricValue(s: AreaStats | undefined, metric: ShadeMetric): number {
@@ -130,7 +164,12 @@ export type LayerKey =
   | "heat"
   | "affordable"
   | "residential"
-  | "violations";
+  | "violations"
+  | "pedCrashes"
+  | "crossings"
+  | "visionZero"
+  | "pedDemand"
+  | "walkRoutes";
 
 export interface LayerInputs {
   visible: Record<LayerKey, boolean>;
@@ -143,6 +182,11 @@ export interface LayerInputs {
   heat: GeoJSON.FeatureCollection<Polygonal, HeatProps> | null;
   neighborhoods: AreaCollection | null;
   districts: AreaCollection | null;
+  crashes: PedCrash[];
+  crossings: Crossing[];
+  walkLines: WalkLines | null;
+  /** Centre + radius of the "10-minute walk" ring around the selected place. */
+  walkRing: { lat: number; lng: number; radius: number } | null;
   stats: Map<string, AreaStats>;
   metric: ShadeMetric;
   breaks: number[];
@@ -223,6 +267,101 @@ export function buildLayers(i: LayerInputs): Layer[] {
         getLineColor: [201, 162, 39, 220],
         getLineWidth: 3,
         lineWidthUnits: "pixels",
+      }),
+    );
+  }
+
+  if (i.walkLines) {
+    const show = (t: WalkLineProps["type"]) =>
+      t === "demand" ? i.visible.pedDemand : t === "corridor" ? i.visible.visionZero : i.visible.walkRoutes;
+    layers.push(
+      new GeoJsonLayer<WalkLineProps>({
+        id: "walkLines",
+        data: i.walkLines,
+        pickable: true,
+        autoHighlight: true,
+        highlightColor: [255, 255, 255, 255],
+        stroked: true,
+        filled: false,
+        lineWidthUnits: "pixels",
+        lineCapRounded: true,
+        getLineColor: (f) =>
+          !show(f.properties.type)
+            ? [0, 0, 0, 0]
+            : f.properties.type === "demand"
+              ? (DEMAND_BY_RANK[f.properties.rank ?? 3] ?? DEMAND_BY_RANK[3]).color
+              : WALK_LINE_STYLE[f.properties.type].color,
+        getLineWidth: (f) =>
+          !show(f.properties.type)
+            ? 0
+            : f.properties.type === "demand"
+              ? (DEMAND_BY_RANK[f.properties.rank ?? 3] ?? DEMAND_BY_RANK[3]).width
+              : WALK_LINE_STYLE[f.properties.type].width,
+        updateTriggers: {
+          getLineColor: [i.visible.pedDemand, i.visible.visionZero, i.visible.walkRoutes],
+          getLineWidth: [i.visible.pedDemand, i.visible.visionZero, i.visible.walkRoutes],
+        },
+      }),
+    );
+  }
+
+  if (i.walkRing) {
+    layers.push(
+      new ScatterplotLayer<{ lat: number; lng: number; radius: number }>({
+        id: "walkRing",
+        data: [i.walkRing],
+        getPosition: (d) => [d.lng, d.lat],
+        getRadius: (d) => d.radius,
+        radiusUnits: "meters",
+        filled: true,
+        getFillColor: [201, 162, 39, 28],
+        stroked: true,
+        getLineColor: [201, 162, 39, 230],
+        lineWidthUnits: "pixels",
+        getLineWidth: 2,
+      }),
+    );
+  }
+
+  if (i.visible.pedCrashes) {
+    layers.push(
+      new ScatterplotLayer<PedCrash>({
+        id: "pedCrashes",
+        data: i.crashes,
+        pickable: true,
+        autoHighlight: true,
+        highlightColor: [255, 255, 255, 255],
+        getPosition: (d) => [d.lng, d.lat],
+        radiusUnits: "pixels",
+        getRadius: (d) => (d.killed ? 7 : 2.5 + Math.min(d.injured, 4)),
+        getFillColor: (d) => (d.killed ? DEATH_COLOR : CRASH_COLOR),
+        stroked: true,
+        lineWidthUnits: "pixels",
+        getLineWidth: (d) => (d.killed ? 2.5 : 0.5),
+        getLineColor: (d) => (d.killed ? [255, 70, 110, 255] : [120, 0, 30, 200]),
+      }),
+    );
+  }
+
+  const crossingsShown = i.crossings.filter((c) => (c.type === "priority" ? i.visible.visionZero : i.visible.crossings));
+  if (crossingsShown.length) {
+    layers.push(
+      new ScatterplotLayer<Crossing>({
+        id: "crossings",
+        data: crossingsShown,
+        pickable: true,
+        autoHighlight: true,
+        highlightColor: [255, 255, 255, 255],
+        getPosition: (d) => [d.lng, d.lat],
+        radiusUnits: "pixels",
+        // Priority intersections are hollow warning rings; improvements are small solid dots.
+        getRadius: (d) => (d.type === "priority" ? 8 : d.type === "plaza" ? 6 : 3.5),
+        filled: true,
+        getFillColor: (d) => (d.type === "priority" ? [0, 0, 0, 0] : crossingColor(d.type)),
+        stroked: true,
+        lineWidthUnits: "pixels",
+        getLineWidth: (d) => (d.type === "priority" ? 3 : 1),
+        getLineColor: (d) => (d.type === "priority" ? PRIORITY_COLOR : [15, 13, 10, 220]),
       }),
     );
   }

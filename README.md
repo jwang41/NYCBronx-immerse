@@ -106,6 +106,20 @@ This is a live housing map of the Bronx built from **NYC Open Data**, queried di
 | Parks | NYC Parks *Parks Properties* (`enfh-gkve`) | green polygons |
 | ZIP codes by heat vulnerability | DOHMH *Heat Vulnerability Index* (`4mhf-duep`) + *MODZCTA* (`pri4-ifjk`) | shaded 1–5 |
 
+**Walking & pedestrian safety** (NYC Open Data datasets tagged *pedestrian*, plus Vision Zero crash data):
+
+| Layer | Dataset(s) |
+|---|---|
+| Pedestrians injured or killed, last 2 years | NYPD *Motor Vehicle Collisions – Crashes* (`h9gi-nx95`) |
+| Safer crossings: accessible signals, leading pedestrian intervals, Barnes Dance, plazas | DOT `de3m-c5p4`, `xc4v-ntf4`, `8kuj-2n3u`, `5dck-9m6g` |
+| Vision Zero priority intersections and corridors | DOT `tmt9-43em`, `36nr-7fbp` |
+| Busiest walking streets (demand ranks 1–3) | DOT *Pedestrian Mobility Plan* (`fwpa-qxaf`) |
+| Open Streets and park trails | DOT `uiay-nctu`, NYC Parks `vjbm-hsyr` |
+
+Datasets without a borough column are queried by bounding box, then clipped to the Bronx neighborhood boundaries in the browser.
+
+**Walk access for low-income households.** Every info card shows *Within a 10-minute walk*: the nearest library, school and landmark with estimated walking minutes, plus counts of safer crossings and pedestrian injuries inside a gold 640 m ring. Neighborhoods can be shaded by *average walk from affordable homes to the nearest library* or by *pedestrians injured*. A one-click *walk access view* preset sets this up. Walking times are estimates (straight-line distance × 1.25 at 80 m/min), not routed directions.
+
 **Google Earth / Earth Studio bridge.** Earth Studio has no API, so the hand-off is file based (`src/lib/earthExport.ts`):
 - **KML of visible layers** opens in Google Earth.
 - **Earth Studio shot list** (CSV) has coordinates, camera range, altitude, heading, tilt, the suggested Earth Studio template, and a Google Earth link for every neighborhood and landmark. Build the projects in Earth Studio, render them, then publish with `earth-studio/publish-flyover.sh`.

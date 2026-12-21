@@ -17,7 +17,21 @@ export const DATASETS = {
   parks: { id: "enfh-gkve", name: "Parks Properties", agency: "NYC Parks" },
   heat: { id: "4mhf-duep", name: "Heat Vulnerability Index Rankings", agency: "DOHMH" },
   zctas: { id: "pri4-ifjk", name: "Modified ZIP Code Tabulation Areas", agency: "DOHMH" },
+  // Pedestrian datasets (NYC Open Data "pedestrian" tag + Vision Zero crash data)
+  crashes: { id: "h9gi-nx95", name: "Motor Vehicle Collisions – Crashes", agency: "NYPD" },
+  pedDemand: { id: "fwpa-qxaf", name: "Pedestrian Mobility Plan Pedestrian Demand", agency: "DOT" },
+  aps: { id: "de3m-c5p4", name: "Accessible Pedestrian Signal Locations", agency: "DOT" },
+  lpi: { id: "xc4v-ntf4", name: "VZV Leading Pedestrian Interval Signals", agency: "DOT" },
+  barnes: { id: "8kuj-2n3u", name: "Exclusive Pedestrian Signal (Barnes Dance) Locations", agency: "DOT" },
+  plazas: { id: "5dck-9m6g", name: "NYC DOT Pedestrian Plazas", agency: "DOT" },
+  priorityX: { id: "tmt9-43em", name: "VZV Priority Intersections", agency: "DOT" },
+  corridors: { id: "36nr-7fbp", name: "VZV Priority Corridors", agency: "DOT" },
+  openStreets: { id: "uiay-nctu", name: "Open Streets Locations", agency: "DOT" },
+  trails: { id: "vjbm-hsyr", name: "Parks Trails", agency: "NYC Parks" },
 } as const;
+
+/** Bronx bounding box for datasets without a borough column (filtered to the real boundary in the app). */
+const BRONX_BOX = "40.918, -73.934, 40.785, -73.765";
 
 export const datasetPage = (id: string) => `https://data.cityofnewyork.us/d/${id}`;
 
@@ -127,7 +141,43 @@ export interface HeatProps {
   hvi: number;
 }
 
-export type HousingFeature = AffordableBuilding | ResidentialBuilding | ViolationBuilding | Facility | Landmark;
+export interface PedCrash {
+  kind: "crash";
+  id: string;
+  date: string;
+  lat: number;
+  lng: number;
+  injured: number;
+  killed: number;
+  street: string;
+  factor: string;
+}
+
+export type CrossingType = "aps" | "lpi" | "barnes" | "plaza" | "priority";
+
+export interface Crossing {
+  kind: "crossing";
+  id: string;
+  type: CrossingType;
+  name: string;
+  detail: string;
+  lat: number;
+  lng: number;
+}
+
+export type WalkLineType = "demand" | "openStreet" | "corridor" | "trail";
+
+export interface WalkLineProps {
+  type: WalkLineType;
+  name: string;
+  detail: string;
+  /** Pedestrian demand rank: 1 Global, 2 Regional, 3 Neighborhood (busiest first). */
+  rank?: number;
+}
+
+export type WalkLines = GeoJSON.FeatureCollection<GeoJSON.LineString | GeoJSON.MultiLineString, WalkLineProps>;
+
+export type HousingFeature = AffordableBuilding | ResidentialBuilding | ViolationBuilding | Facility | Landmark | PedCrash | Crossing;
 
 export interface AreaProps {
   code: string;
@@ -337,6 +387,176 @@ export async function loadHeat(): Promise<GeoJSON.FeatureCollection<Polygonal, H
   };
 }
 
+/** Crashes that injured or killed a pedestrian in the Bronx over the last `days` days. */
+export async function loadPedCrashes(days = 730): Promise<PedCrash[]> {
+  type Row = Record<string, string | undefined>;
+  const since = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+  const rows = await soda<Row[]>(DATASETS.crashes.id, {
+    $select:
+      "collision_id,crash_date,latitude,longitude,on_street_name,cross_street_name,off_street_name,number_of_pedestrians_injured,number_of_pedestrians_killed,contributing_factor_vehicle_1",
+    $where: `borough='BRONX' AND (number_of_pedestrians_injured>0 OR number_of_pedestrians_killed>0) AND crash_date>='${since}' AND latitude>40`,
+    $limit: "20000",
+  });
+  return rows.map((r, i) => ({
+    kind: "crash",
+    id: r.collision_id || `c-${i}`,
+    date: r.crash_date?.slice(0, 10) || "",
+    lat: num(r.latitude),
+    lng: num(r.longitude),
+    injured: num(r.number_of_pedestrians_injured),
+    killed: num(r.number_of_pedestrians_killed),
+    street: titleCase(
+      [r.on_street_name?.trim(), r.cross_street_name?.trim()].filter(Boolean).join(" & ") || r.off_street_name?.trim() || "Unknown location",
+    ),
+    factor: r.contributing_factor_vehicle_1 || "Unspecified",
+  }));
+}
+
+/** Pedestrian crossing improvements. LPI and priority intersections come from a bounding box. */
+export async function loadCrossings(): Promise<Crossing[]> {
+  type Row = Record<string, string | undefined> & { the_geom?: GeoJSON.Point };
+  const pt = (r: Row): [number, number] => (r.the_geom?.coordinates as [number, number]) ?? [num(r.long), num(r.lat)];
+  const [aps, lpi, barnes, plazas, priority] = await Promise.all([
+    soda<Row[]>(DATASETS.aps.id, { $where: "boroname='Bronx'", $limit: "5000" }),
+    soda<Row[]>(DATASETS.lpi.id, { $where: `within_box(the_geom, ${BRONX_BOX})`, $limit: "5000" }),
+    soda<Row[]>(DATASETS.barnes.id, { $where: "boroname='Bronx'", $limit: "5000" }),
+    soda<Row[]>(DATASETS.plazas.id, { $where: "boroname='Bronx'", $limit: "100" }),
+    soda<Row[]>(DATASETS.priorityX.id, { $where: `within_box(the_geom, ${BRONX_BOX})`, $limit: "1000" }),
+  ]);
+  const make = (type: CrossingType, r: Row, i: number, name: string, detail: string): Crossing => {
+    const [lng, lat] = pt(r);
+    return { kind: "crossing", id: `${type}-${i}`, type, name: titleCase(name), detail, lat, lng };
+  };
+  const year = (d?: string) => (d ? `installed ${d.slice(0, 4)}` : "");
+  return [
+    ...aps.map((r, i) => make("aps", r, i, r.location || "Signal", year(r.date_insta))),
+    ...lpi.map((r, i) => make("lpi", r, i, `${r.main_street ?? ""} & ${r.cross_stree ?? ""}`, year(r.install_da))),
+    ...barnes.map((r, i) => make("barnes", r, i, `${r.main_stree ?? ""} & ${r.cross_stre ?? ""}`, "All-way pedestrian phase")),
+    ...plazas.map((r, i) => make("plaza", r, i, r.plazaname || "Pedestrian plaza", [r.onstreet, r.partner && `partner: ${r.partner}`].filter(Boolean).join(" · "))),
+    ...priority.map((r, i) => make("priority", r, i, `${r.street_1 ?? ""} & ${r.street_2 ?? ""}`, "Vision Zero priority intersection")),
+  ].filter((c) => c.lat > 40 && c.lng < -73);
+}
+
+/** Walking network: busiest pedestrian streets, Open Streets, Vision Zero corridors and Bronx park trails. */
+export async function loadWalkLines(): Promise<WalkLines> {
+  type FC = GeoJSON.FeatureCollection<GeoJSON.LineString | GeoJSON.MultiLineString, Record<string, string>>;
+  const [demand, open, corridors, trails] = await Promise.all([
+    soda<FC>(DATASETS.pedDemand.id, { $select: "the_geom,rank,street,category", $where: "boroname='Bronx' AND rank<='3'", $limit: "20000" }, "geojson"),
+    soda<FC>(DATASETS.openStreets.id, { $where: "boroughname='Bronx'", $limit: "500" }, "geojson"),
+    soda<FC>(DATASETS.corridors.id, { $where: `within_box(the_geom, ${BRONX_BOX})`, $limit: "500" }, "geojson"),
+    soda<FC>(
+      DATASETS.trails.id,
+      { $select: "shape,park_name,trail_name,surface,difficulty,parkid", $where: "parkid like 'X%'", $limit: "5000" },
+      "geojson",
+    ),
+  ]);
+  const days: Record<string, string> = { sun: "Sun", mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat" };
+  const tag = (fc: FC, f: (p: Record<string, string>) => WalkLineProps) =>
+    fc.features.filter((x) => x.geometry).map((x) => ({ ...x, properties: f(x.properties) }));
+  return {
+    type: "FeatureCollection",
+    features: [
+      ...tag(demand, (p) => ({
+        type: "demand" as const,
+        name: titleCase(p.street || "Street"),
+        detail: `${p.category} pedestrian demand`,
+        rank: num(p.rank),
+      })),
+      ...tag(open, (p) => ({
+        type: "openStreet" as const,
+        name: titleCase(p.appronstre || "Open Street"),
+        detail: [
+          p.apprfromst && p.apprtostre ? `${titleCase(p.apprfromst)} to ${titleCase(p.apprtostre)}` : "",
+          p.apprdayswe ? p.apprdayswe.split(/[,; ]+/).map((d) => days[d.toLowerCase()] ?? d).join(", ") : "",
+          p.orgname ? `run by ${p.orgname}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      })),
+      ...tag(corridors, () => ({ type: "corridor" as const, name: "Vision Zero priority corridor", detail: "Street with a high share of serious pedestrian injuries" })),
+      ...tag(trails, (p) => ({
+        type: "trail" as const,
+        name: p.park_name || "Park trail",
+        detail: [p.trail_name, p.surface, p.difficulty?.split(":")[0] && `difficulty ${p.difficulty.split(":")[0]}`].filter(Boolean).join(" · "),
+      })),
+    ],
+  };
+}
+
+/* ------------------------------------------------------- walking math */
+
+/** Distance in metres between two lat/lng points (haversine). */
+export function metres(aLat: number, aLng: number, bLat: number, bLng: number) {
+  const R = 6_371_000;
+  const toRad = Math.PI / 180;
+  const dLat = (bLat - aLat) * toRad;
+  const dLng = (bLng - aLng) * toRad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(aLat * toRad) * Math.cos(bLat * toRad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+/** Estimated walking minutes: straight-line distance × 1.25 for the street grid, at 80 m/min (about 3 mph). */
+export const walkMinutes = (m: number) => Math.max(1, Math.round((m * 1.25) / 80));
+
+/** 10-minute walk ≈ 640 m straight-line at the factors above. */
+export const TEN_MIN_WALK_M = 640;
+
+export function nearest<T extends { lat: number; lng: number }>(items: T[], lat: number, lng: number) {
+  let best: T | null = null;
+  let bestD = Infinity;
+  for (const it of items) {
+    const d = metres(lat, lng, it.lat, it.lng);
+    if (d < bestD) {
+      bestD = d;
+      best = it;
+    }
+  }
+  return best ? { item: best, metres: bestD } : null;
+}
+
+export const within = <T extends { lat: number; lng: number }>(items: T[], lat: number, lng: number, m: number) =>
+  items.filter((it) => Math.abs(it.lat - lat) < 0.02 && Math.abs(it.lng - lng) < 0.03 && metres(lat, lng, it.lat, it.lng) <= m);
+
+/** True if the point falls inside any of the given areas (e.g. Bronx neighborhoods). */
+export function inAreas(areas: AreaCollection, lng: number, lat: number) {
+  return areas.features.some((f) => containsPoint(f.geometry, [lng, lat]));
+}
+
+/** Adds pedestrian-safety and walk-access metrics to the per-neighborhood stats. */
+export function addWalkStats(
+  stats: Map<string, AreaStats>,
+  areas: AreaCollection,
+  crashes: PedCrash[],
+  affordable: AffordableBuilding[],
+  libraries: { lat: number; lng: number }[],
+) {
+  const index = areas.features.map((f) => ({ code: f.properties.code, geom: f.geometry, box: bbox(f.geometry) }));
+  const locate = (lng: number, lat: number) =>
+    index.find((a) => lng >= a.box[0] && lng <= a.box[2] && lat >= a.box[1] && lat <= a.box[3] && containsPoint(a.geom, [lng, lat]))?.code;
+  for (const c of crashes) {
+    const s = stats.get(locate(c.lng, c.lat) ?? "");
+    if (!s) continue;
+    s.pedInjuries += c.injured;
+    s.pedDeaths += c.killed;
+  }
+  if (!libraries.length) return stats;
+  const sum = new Map<string, { minutes: number; homes: number }>();
+  for (const b of affordable) {
+    const code = locate(b.lng, b.lat);
+    const n = nearest(libraries, b.lat, b.lng);
+    if (!code || !n) continue;
+    const acc = sum.get(code) ?? { minutes: 0, homes: 0 };
+    acc.minutes += walkMinutes(n.metres) * b.totalUnits;
+    acc.homes += b.totalUnits;
+    sum.set(code, acc);
+  }
+  for (const [code, acc] of sum) {
+    const s = stats.get(code);
+    if (s && acc.homes) s.libraryWalkMin = acc.minutes / acc.homes;
+  }
+  return stats;
+}
+
 function titleCase(s: string) {
   return s.toLowerCase().replace(/\b([a-z])/g, (c) => c.toUpperCase()).replace(/\b(Ps|Is|Ms|Jhs|Hs|Llc|Inc|Nyc|Ymca|Cuny)\b/g, (w) => w.toUpperCase());
 }
@@ -409,9 +629,16 @@ export interface AreaStats {
   medianYearBuilt: number;
   hazardousViolations: number;
   buildingsWithHazards: number;
+  pedInjuries: number;
+  pedDeaths: number;
+  /** Average walk (minutes) from affordable homes in the area to the nearest public library. */
+  libraryWalkMin: number;
 }
 
 export const emptyStats = (): AreaStats => ({
+  pedInjuries: 0,
+  pedDeaths: 0,
+  libraryWalkMin: 0,
   affordableProjects: 0,
   affordableUnits: 0,
   extremelyLowUnits: 0,

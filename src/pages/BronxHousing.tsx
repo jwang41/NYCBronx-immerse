@@ -17,17 +17,31 @@ import {
   loadParks,
   loadResidential,
   loadViolations,
+  loadPedCrashes,
+  loadCrossings,
+  loadWalkLines,
+  addWalkStats,
+  inAreas,
+  nearest,
+  within,
+  walkMinutes,
+  TEN_MIN_WALK_M,
   type AffordableBuilding,
   type AreaCollection,
   type AreaProps,
   type AreaStats,
+  type Crossing,
+  type CrossingType,
   type Facility,
   type HeatProps,
   type Landmark,
   type ParkProps,
+  type PedCrash,
   type Polygonal,
   type ResidentialBuilding,
   type ViolationBuilding,
+  type WalkLineProps,
+  type WalkLines,
 } from "@/lib/nycOpenData";
 import {
   AFFORDABLE_COLORS,
@@ -35,15 +49,21 @@ import {
   buildLayers,
   CATEGORIES,
   categoryOf,
+  CRASH_COLOR,
+  CROSSING_TYPES,
+  crossingColor,
+  DEATH_COLOR,
   ERA_BUCKETS,
   HEAT_COLORS,
   LANDMARK_RING,
   metricValue,
   PARK_FILL,
+  PRIORITY_COLOR,
   quantileBreaks,
   RAMP_COLORS,
   SHADE_OPTIONS,
   VIOLATION_COLOR,
+  WALK_LINE_STYLE,
   type LayerKey,
   type RGBA,
   type ShadeMetric,
@@ -103,9 +123,17 @@ type Selection =
   | { kind: "landmark"; item: Landmark }
   | { kind: "area"; item: AreaFeature }
   | { kind: "park"; item: ParkFeature }
-  | { kind: "heat"; item: HeatFeature };
+  | { kind: "heat"; item: HeatFeature }
+  | { kind: "crash"; item: PedCrash }
+  | { kind: "crossing"; item: Crossing }
+  | { kind: "walkLine"; item: WalkLineFeature };
+
+type WalkLineFeature = GeoJSON.Feature<GeoJSON.LineString | GeoJSON.MultiLineString, WalkLineProps>;
 
 interface Loaded {
+  crashes: PedCrash[];
+  crossings: Crossing[];
+  walkLines: WalkLines | null;
   affordable: AffordableBuilding[];
   residential: ResidentialBuilding[];
   violations: ViolationBuilding[];
@@ -130,14 +158,43 @@ const HOUSING_LAYERS: { key: LayerKey; label: string; source: keyof typeof DATAS
   { key: "residential", label: "Buildings with 20+ homes", source: "pluto" },
   { key: "violations", label: "Open hazardous violations (Class C)", source: "violations" },
 ];
+const WALK_LAYERS: { key: LayerKey; label: string; source: keyof typeof DATASETS }[] = [
+  { key: "pedCrashes", label: "Pedestrians injured or killed (2 yrs)", source: "crashes" },
+  { key: "crossings", label: "Safer crossings & plazas", source: "aps" },
+  { key: "visionZero", label: "Vision Zero priority streets", source: "priorityX" },
+  { key: "pedDemand", label: "Busiest walking streets", source: "pedDemand" },
+  { key: "walkRoutes", label: "Open Streets & park trails", source: "openStreets" },
+];
+
+/** Walk-access snapshot around a point (used on every info card). */
+interface WalkSummary {
+  library: { name: string; minutes: number } | null;
+  school: { name: string; minutes: number } | null;
+  landmark: { name: string; minutes: number } | null;
+  librariesNear: number;
+  schoolsNear: number;
+  landmarksNear: number;
+  saferCrossings: number;
+  priorityIntersections: number;
+  pedInjured: number;
+  pedKilled: number;
+}
 
 type Operator = "all" | "Non-public" | "Public";
 
 const TOUR_MS = 7000;
 const rgb = (c: RGBA, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 const fmt = (n: number) => n.toLocaleString();
-const itemId = (s: Selection) =>
-  s.kind === "area" ? s.item.properties.code : s.kind === "park" ? s.item.properties.propNum : s.kind === "heat" ? s.item.properties.zip : s.item.id;
+const itemId = (s: Selection): string =>
+  s.kind === "area"
+    ? s.item.properties.code
+    : s.kind === "park"
+      ? s.item.properties.propNum
+      : s.kind === "heat"
+        ? s.item.properties.zip
+        : s.kind === "walkLine"
+          ? `${s.item.properties.type}:${s.item.properties.name}`
+          : s.item.id;
 
 /* ============================================================== page */
 
@@ -150,6 +207,9 @@ export default function BronxHousing() {
   const [mapReady, setMapReady] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [data, setData] = useState<Loaded>({
+    crashes: [],
+    crossings: [],
+    walkLines: null,
     affordable: [],
     residential: [],
     violations: [],
@@ -173,6 +233,18 @@ export default function BronxHousing() {
     affordable: true,
     residential: false,
     violations: false,
+    pedCrashes: false,
+    crossings: false,
+    visionZero: false,
+    pedDemand: false,
+    walkRoutes: false,
+  });
+  const [crossingOn, setCrossingOn] = useState<Record<CrossingType, boolean>>({
+    aps: true,
+    lpi: true,
+    barnes: true,
+    plaza: true,
+    priority: true,
   });
   const [categoryOn, setCategoryOn] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(CATEGORIES.map((c) => [c.key, true])),
@@ -216,6 +288,9 @@ export default function BronxHousing() {
       track("affordable", loadAffordable(), (affordable) => ({ affordable })),
       track("violations", loadViolations(), (violations) => ({ violations })),
       track("residential", loadResidential(20), (residential) => ({ residential })),
+      track("pedCrashes", loadPedCrashes(730), (crashes) => ({ crashes })),
+      track("crossings", loadCrossings(), (crossings) => ({ crossings })),
+      track("pedDemand", loadWalkLines(), (walkLines) => ({ walkLines })),
     ]).then(() => !cancelled && setLoadedAt(new Date().toLocaleTimeString()));
     return () => {
       cancelled = true;
@@ -258,12 +333,58 @@ export default function BronxHousing() {
   }, []);
 
   /* ----------------------------------------------------- derived */
-  const stats = useMemo(
+  const libraries = useMemo(() => data.facilities.filter((f) => f.group === "LIBRARIES"), [data.facilities]);
+  const schools = useMemo(() => data.facilities.filter((f) => f.group === "SCHOOLS (K-12)"), [data.facilities]);
+
+  // Some pedestrian datasets have no borough field and come from a bounding box: keep only points/lines in the Bronx.
+  const bronxCrossings = useMemo(
     () =>
       data.neighborhoods
-        ? aggregateByArea(data.neighborhoods, data.affordable, data.residential, data.violations)
-        : new Map<string, AreaStats>(),
-    [data.neighborhoods, data.affordable, data.residential, data.violations],
+        ? data.crossings.filter((c) => (c.type === "lpi" || c.type === "priority" ? inAreas(data.neighborhoods!, c.lng, c.lat) : true))
+        : data.crossings.filter((c) => c.type !== "lpi" && c.type !== "priority"),
+    [data.crossings, data.neighborhoods],
+  );
+  const bronxWalkLines = useMemo<WalkLines | null>(() => {
+    if (!data.walkLines || !data.neighborhoods) return null;
+    const first = (g: WalkLineFeature["geometry"]) => (g.type === "LineString" ? g.coordinates[0] : g.coordinates[0]?.[0]);
+    return {
+      ...data.walkLines,
+      features: data.walkLines.features.filter((f) => {
+        if (f.properties.type !== "corridor") return true;
+        const p = first(f.geometry);
+        return p ? inAreas(data.neighborhoods!, p[0], p[1]) : false;
+      }),
+    };
+  }, [data.walkLines, data.neighborhoods]);
+
+  const stats = useMemo(() => {
+    if (!data.neighborhoods) return new Map<string, AreaStats>();
+    const s = aggregateByArea(data.neighborhoods, data.affordable, data.residential, data.violations);
+    return addWalkStats(s, data.neighborhoods, data.crashes, data.affordable, libraries);
+  }, [data.neighborhoods, data.affordable, data.residential, data.violations, data.crashes, libraries]);
+
+  const walkSummary = useCallback(
+    (lat: number, lng: number): WalkSummary => {
+      const near = <T extends { name: string; lat: number; lng: number }>(list: T[]) => {
+        const n = nearest(list, lat, lng);
+        return n ? { name: n.item.name, minutes: walkMinutes(n.metres) } : null;
+      };
+      const crashesNear = within(data.crashes, lat, lng, TEN_MIN_WALK_M);
+      const crossingsNear = within(bronxCrossings, lat, lng, TEN_MIN_WALK_M);
+      return {
+        library: near(libraries),
+        school: near(schools),
+        landmark: near(data.landmarks),
+        librariesNear: within(libraries, lat, lng, TEN_MIN_WALK_M).length,
+        schoolsNear: within(schools, lat, lng, TEN_MIN_WALK_M).length,
+        landmarksNear: within(data.landmarks, lat, lng, TEN_MIN_WALK_M).length,
+        saferCrossings: crossingsNear.filter((c) => c.type !== "priority").length,
+        priorityIntersections: crossingsNear.filter((c) => c.type === "priority").length,
+        pedInjured: crashesNear.reduce((s, c) => s + c.injured, 0),
+        pedKilled: crashesNear.reduce((s, c) => s + c.killed, 0),
+      };
+    },
+    [data.crashes, data.landmarks, bronxCrossings, libraries, schools],
   );
 
   const ntaName = useMemo(
@@ -313,9 +434,20 @@ export default function BronxHousing() {
       affordableUnits: filtered.affordable.reduce((s, b) => s + b.totalUnits, 0),
       hazards: data.violations.reduce((s, b) => s + b.openClassC, 0),
       sites: filtered.facilities.length,
+      pedInjured: data.crashes.reduce((s, c) => s + c.injured, 0),
+      pedKilled: data.crashes.reduce((s, c) => s + c.killed, 0),
+      libraries: libraries.length,
     }),
-    [filtered, data.violations],
+    [filtered, data.violations, data.crashes, libraries],
   );
+
+  const shownCrossings = useMemo(() => bronxCrossings.filter((c) => crossingOn[c.type]), [bronxCrossings, crossingOn]);
+  const crossingCounts = useMemo(() => {
+    const m = new Map<CrossingType, number>();
+    for (const c of bronxCrossings) m.set(c.type, (m.get(c.type) ?? 0) + 1);
+    return m;
+  }, [bronxCrossings]);
+  const walkLineCount = (t: WalkLineProps["type"]) => bronxWalkLines?.features.filter((f) => f.properties.type === t).length;
 
   const layerCount: Partial<Record<LayerKey, number>> = {
     facilities: filtered.facilities.length,
@@ -327,9 +459,15 @@ export default function BronxHousing() {
     affordable: filtered.affordable.length,
     residential: filtered.residential.length,
     violations: filtered.violations.length,
+    pedCrashes: data.crashes.length,
+    crossings: bronxCrossings.filter((c) => c.type !== "priority").length,
+    visionZero: (crossingCounts.get("priority") ?? 0) + (walkLineCount("corridor") ?? 0),
+    pedDemand: walkLineCount("demand"),
+    walkRoutes: bronxWalkLines ? (walkLineCount("openStreet") ?? 0) + (walkLineCount("trail") ?? 0) : undefined,
   };
 
   const selectedId = selected ? itemId(selected) : null;
+  const selectedPoint = selected && selected.kind !== "area" && selected.kind !== "heat" ? pointOf(selected) : null;
 
   /* -------------------------------------------- selection + camera */
   const select = useCallback((s: Selection | null, fly = true) => {
@@ -338,11 +476,11 @@ export default function BronxHousing() {
     const map = mapRef.current;
     if (!s || !map || !fly) return;
     const heading = (map.getHeading() ?? 0) + 30;
+    const center = pointOf(s);
     if (s.kind === "area" || s.kind === "park" || s.kind === "heat") {
-      const [lng, lat] = centroid(s.item.geometry);
-      flyTo(map, { center: { lat, lng }, zoom: s.kind === "park" ? 15.5 : 14.2, tilt: 55, heading });
+      flyTo(map, { center, zoom: s.kind === "park" ? 15.5 : 14.2, tilt: 55, heading });
     } else {
-      flyTo(map, { center: { lat: s.item.lat, lng: s.item.lng }, zoom: 17, tilt: 60, heading });
+      flyTo(map, { center, zoom: s.kind === "walkLine" ? 16 : 16.5, tilt: 60, heading });
     }
   }, []);
 
@@ -367,6 +505,10 @@ export default function BronxHousing() {
         heat: data.heat,
         neighborhoods: data.neighborhoods,
         districts: data.districts,
+        crashes: data.crashes,
+        crossings: shownCrossings,
+        walkLines: bronxWalkLines,
+        walkRing: selectedPoint ? { ...selectedPoint, radius: TEN_MIN_WALK_M } : null,
         stats,
         metric,
         breaks,
@@ -385,12 +527,39 @@ export default function BronxHousing() {
           landmarks: "landmark",
           parks: "park",
           heat: "heat",
+          pedCrashes: "crash",
+          crossings: "crossing",
+          walkLines: "walkLine",
         };
         const kind = kinds[info.layer?.id ?? ""];
         if (kind) select({ kind, item: o } as Selection, false);
       },
     });
-  }, [visible, filtered, data, stats, metric, breaks, selectedId, select, mapReady]);
+  }, [visible, filtered, data, stats, metric, breaks, selectedId, select, mapReady, shownCrossings, bronxWalkLines]);
+
+  /* ------------------------------------- low-income walk-access preset */
+  const walkAccessPreset = () => {
+    setVisible((v) => ({
+      ...v,
+      affordable: true,
+      facilities: true,
+      landmarks: true,
+      parks: true,
+      neighborhoods: true,
+      crossings: true,
+      visionZero: true,
+      pedCrashes: true,
+      pedDemand: false,
+      walkRoutes: true,
+      residential: false,
+      violations: false,
+      heat: false,
+    }));
+    setCategoryOn(Object.fromEntries(CATEGORIES.map((c) => [c.key, ["schools", "culture", "adult", "historic"].includes(c.key)])));
+    setMetric("libraryWalkMin");
+    setTypes({ "New Construction": true, Preservation: true });
+    setMinAffordable(0);
+  };
 
   /* ---------------------------------------------- neighborhood tour */
   const tourIndexRef = useRef(tourIndex);
@@ -426,8 +595,14 @@ export default function BronxHousing() {
       if (has(b.projectName, b.address)) out.push({ label: b.address, sub: `Affordable · ${b.projectName}`, sel: { kind: "affordable", item: b } });
     for (const b of data.residential)
       if (has(b.address, b.owner)) out.push({ label: b.address, sub: `${b.units} homes · built ${b.yearBuilt || "?"}`, sel: { kind: "residential", item: b } });
+    for (const c of bronxCrossings)
+      if ((c.type === "plaza" || c.type === "priority") && has(c.name))
+        out.push({ label: c.name, sub: c.type === "plaza" ? "Pedestrian plaza" : "Vision Zero priority intersection", sel: { kind: "crossing", item: c } });
+    for (const f of bronxWalkLines?.features ?? [])
+      if (f.properties.type === "openStreet" && has(f.properties.name, f.properties.detail))
+        out.push({ label: f.properties.name, sub: `Open Street · ${f.properties.detail}`, sel: { kind: "walkLine", item: f } });
     return out.slice(0, 12);
-  }, [query, data]);
+  }, [query, data, bronxCrossings, bronxWalkLines]);
 
   /* ------------------------------------------------------- export */
   const exportKml = () => {
@@ -446,13 +621,26 @@ export default function BronxHousing() {
     if (visible.violations)
       for (const b of filtered.violations)
         pts.push({ name: b.address, layer: "Open hazardous violations", lat: b.lat, lng: b.lng, color: VIOLATION_COLOR, description: `${b.openClassC} open Class C violations` });
+    for (const c of shownCrossings)
+      if (c.type === "priority" ? visible.visionZero : visible.crossings)
+        pts.push({
+          name: c.name,
+          layer: c.type === "priority" ? "Vision Zero priority intersections" : CROSSING_TYPES.find((t) => t.type === c.type)!.label,
+          lat: c.lat,
+          lng: c.lng,
+          color: c.type === "priority" ? PRIORITY_COLOR : crossingColor(c.type),
+          description: c.detail,
+        });
+    if (visible.pedCrashes)
+      for (const c of data.crashes)
+        pts.push({ name: `${c.date} · ${c.street}`, layer: "Pedestrian injuries & deaths", lat: c.lat, lng: c.lng, color: c.killed ? DEATH_COLOR : CRASH_COLOR, description: `${c.injured} injured, ${c.killed} killed · ${c.factor}` });
     download("bronx-layers.kml", buildKml("Bronx Housing in 3D", pts), "application/vnd.google-earth.kml+xml");
   };
 
   const exportShotList = () => {
     const stops: ShotStop[] = [];
-    if (selected && selected.kind !== "area" && selected.kind !== "park" && selected.kind !== "heat")
-      stops.push({ name: "name" in selected.item ? selected.item.name : selected.item.address, type: "Selected", lat: selected.item.lat, lng: selected.item.lng, range: 350, heading: 30, tilt: 65 });
+    if (selected && selectedPoint)
+      stops.push({ name: describe(selected, stats, ntaName).title, type: "Selected", ...selectedPoint, range: 350, heading: 30, tilt: 65 });
     residentialAreas.forEach((f, i) => {
       const [lng, lat] = centroid(f.geometry);
       stops.push({ name: f.properties.name, type: "Neighborhood", lat, lng, range: 1800, heading: (i * 35) % 360, tilt: 55 });
@@ -490,6 +678,24 @@ export default function BronxHousing() {
             <Stat label="Affordable projects" value={fmt(totals.projects)} />
             <Stat label="Community sites shown" value={fmt(totals.sites)} />
             <Stat label="Open hazardous violations" value={fmt(totals.hazards)} tone="red" />
+            <Stat label="Pedestrians injured (2 yrs)" value={fmt(totals.pedInjured)} tone="red" />
+            <Stat label="Pedestrians killed (2 yrs)" value={fmt(totals.pedKilled)} tone="red" />
+          </section>
+
+          {/* Low-income walk access */}
+          <section className="rounded-xl border border-gold/40 bg-gold/[0.07] p-4">
+            <SectionTitle>Walk access for low-income households</SectionTitle>
+            <p className="text-xs text-parchment/70">
+              Can residents of affordable housing walk to a library, school or landmark, and how safe is the walk? Click any
+              place to see what's within a 10-minute walk (gold ring).
+            </p>
+            <button onClick={walkAccessPreset} className="mt-3 rounded-full bg-gold px-4 py-2 text-xs font-semibold text-ink hover:brightness-110">
+              Show walk access view
+            </button>
+            <p className="mt-2 text-[11px] text-parchment/45">
+              Shows affordable housing, schools, libraries, landmarks, safer crossings and pedestrian injuries, with
+              neighborhoods shaded by the average walk to a library. {fmt(totals.libraries)} libraries in the Bronx.
+            </p>
           </section>
 
           {/* Search */}
@@ -527,6 +733,38 @@ export default function BronxHousing() {
             <LayerList items={PLACE_LAYERS} visible={visible} setVisible={setVisible} loading={loading} counts={layerCount} />
             <p className="mb-1.5 mt-4 text-[11px] uppercase tracking-widest text-parchment/40">Housing</p>
             <LayerList items={HOUSING_LAYERS} visible={visible} setVisible={setVisible} loading={loading} counts={layerCount} />
+            <p className="mb-1.5 mt-4 text-[11px] uppercase tracking-widest text-parchment/40">Walking & pedestrian safety</p>
+            <LayerList
+              items={WALK_LAYERS}
+              visible={visible}
+              setVisible={setVisible}
+              loading={{
+                ...loading,
+                visionZero: loading.crossings === "ok" ? loading.pedDemand : loading.crossings,
+                walkRoutes: loading.pedDemand,
+              }}
+              counts={layerCount}
+            />
+          </section>
+
+          {/* Crossing types */}
+          <section className={visible.crossings ? "" : "opacity-50"}>
+            <SectionTitle>Safer crossing types</SectionTitle>
+            <div className="space-y-1.5">
+              {CROSSING_TYPES.map((c) => (
+                <label key={c.type} className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={crossingOn[c.type]}
+                    onChange={() => setCrossingOn((s) => ({ ...s, [c.type]: !s[c.type] }))}
+                    className="accent-[#c9a227]"
+                  />
+                  <Swatch color={c.color} round />
+                  <span className="flex-1">{c.label}</span>
+                  <span className="text-xs text-parchment/40">({fmt(crossingCounts.get(c.type) ?? 0)})</span>
+                </label>
+              ))}
+            </div>
           </section>
 
           {/* Categories */}
@@ -676,6 +914,20 @@ export default function BronxHousing() {
                 </span>
               ))}
             </p>
+            <p>
+              <Swatch color={CRASH_COLOR} round /> Pedestrian injured · <Swatch color={DEATH_COLOR} round /> killed ·{" "}
+              <span className="inline-block h-2.5 w-2.5 rounded-full border-2 align-middle" style={{ borderColor: rgb(PRIORITY_COLOR) }} /> Vision Zero priority intersection
+            </p>
+            <p className="flex flex-wrap gap-x-3">
+              {(Object.keys(WALK_LINE_STYLE) as WalkLineProps["type"][]).map((t) => (
+                <span key={t}>
+                  <span className="inline-block h-1 w-4 align-middle" style={{ background: rgb(WALK_LINE_STYLE[t].color) }} /> {WALK_LINE_STYLE[t].label}
+                </span>
+              ))}
+            </p>
+            <p className="flex items-center gap-1">
+              <span className="inline-block h-3 w-3 rounded-full border-2 border-gold bg-gold/10" /> 10-minute walk around the selected place
+            </p>
             <p className="flex items-center gap-1">
               Heat vulnerability: low
               {HEAT_COLORS.map((c, i) => (
@@ -686,8 +938,9 @@ export default function BronxHousing() {
           </section>
 
           <footer className="border-t border-parchment/10 pt-4 text-[11px] text-parchment/40">
-            Data: NYC Open Data (HPD, DCP, LPC, NYC Parks, DOHMH), queried live{loadedAt && ` at ${loadedAt}`}. Map: Google.
-            Affordable housing covers projects started since 2014; some addresses are withheld for safety.
+            Data: NYC Open Data (HPD, DCP, LPC, NYC Parks, DOHMH, DOT, NYPD), queried live{loadedAt && ` at ${loadedAt}`}. Map:
+            Google. Affordable housing covers projects started since 2014; some addresses are withheld for safety. Walking
+            times are estimates (straight-line distance × 1.25 at 3 mph), not routed directions.
           </footer>
         </aside>
       )}
@@ -715,6 +968,7 @@ export default function BronxHousing() {
         {selected && (
           <InfoCard
             info={describe(selected, stats, ntaName)}
+            walk={selectedPoint ? walkSummary(selectedPoint.lat, selectedPoint.lng) : null}
             onClose={() => setSelected(null)}
             onFly={() => select(selected)}
             on3D={selected.kind === "area" || selected.kind === "heat" ? undefined : () => setShow3D(true)}
@@ -744,6 +998,12 @@ export default function BronxHousing() {
 function pointOf(s: Selection): { lat: number; lng: number } {
   if (s.kind === "area" || s.kind === "park" || s.kind === "heat") {
     const [lng, lat] = centroid(s.item.geometry);
+    return { lat, lng };
+  }
+  if (s.kind === "walkLine") {
+    const g = s.item.geometry;
+    const line = g.type === "LineString" ? g.coordinates : g.coordinates.flat();
+    const [lng, lat] = line[Math.floor(line.length / 2)];
     return { lat, lng };
   }
   return { lat: s.item.lat, lng: s.item.lng };
@@ -909,6 +1169,62 @@ function describe(s: Selection, stats: Map<string, AreaStats>, ntaName: Map<stri
         point,
       };
     }
+    case "crash": {
+      const c = s.item;
+      return {
+        kicker: c.killed ? "Pedestrian killed" : "Pedestrian injured",
+        title: c.street,
+        description: `Crash on ${c.date}.`,
+        rows: [
+          ["Pedestrians injured", fmt(c.injured)],
+          ["Pedestrians killed", fmt(c.killed)],
+          ["Main contributing factor", c.factor],
+        ],
+        links: [],
+        source: "crashes",
+        point,
+      };
+    }
+    case "crossing": {
+      const c = s.item;
+      const label =
+        c.type === "priority" ? "Vision Zero priority intersection" : CROSSING_TYPES.find((t) => t.type === c.type)?.label ?? "Crossing";
+      const explain: Record<CrossingType, string> = {
+        aps: "Signal with audible and vibrating cues, so blind and low-vision pedestrians know when to cross.",
+        lpi: "Walk signal turns on a few seconds before cars get a green light, so pedestrians are more visible.",
+        barnes: "All traffic stops so pedestrians can cross in every direction, including diagonally.",
+        plaza: "Street space converted to a car-free public plaza.",
+        priority: "Intersection with a high number of pedestrians killed or seriously injured; prioritized for safety work.",
+      };
+      const source: Record<CrossingType, keyof typeof DATASETS> = { aps: "aps", lpi: "lpi", barnes: "barnes", plaza: "plazas", priority: "priorityX" };
+      return {
+        kicker: label,
+        title: c.name,
+        description: explain[c.type],
+        rows: c.detail ? [["Details", c.detail]] : [],
+        links: [],
+        source: source[c.type],
+        point,
+      };
+    }
+    case "walkLine": {
+      const p = s.item.properties;
+      const source: Record<WalkLineProps["type"], keyof typeof DATASETS> = {
+        demand: "pedDemand",
+        openStreet: "openStreets",
+        corridor: "corridors",
+        trail: "trails",
+      };
+      return {
+        kicker: WALK_LINE_STYLE[p.type].label,
+        title: p.name,
+        description: p.detail,
+        rows: p.type === "demand" && p.rank ? [["Demand rank", `${p.rank} of 5 (1 = busiest)`]] : [],
+        links: [],
+        source: source[p.type],
+        point,
+      };
+    }
   }
 }
 
@@ -946,6 +1262,19 @@ function tooltip({ object, layer }: PickingInfo, stats: Map<string, AreaStats>, 
         const b = o as ViolationBuilding;
         return `<b>${esc(b.address)}</b><br/>${b.openClassC} open hazardous violations`;
       }
+      case "pedCrashes": {
+        const c = o as PedCrash;
+        return `<b>${esc(c.street)}</b><br/>${c.date} · ${c.killed ? `${c.killed} pedestrian killed` : `${c.injured} pedestrian${c.injured > 1 ? "s" : ""} injured`}`;
+      }
+      case "crossings": {
+        const c = o as Crossing;
+        const label = c.type === "priority" ? "Vision Zero priority intersection" : CROSSING_TYPES.find((t) => t.type === c.type)?.label;
+        return `<b>${esc(c.name)}</b><br/>${esc(label ?? "")}`;
+      }
+      case "walkLines": {
+        const p = (o as WalkLineFeature).properties;
+        return `<b>${esc(p.name)}</b><br/>${esc(WALK_LINE_STYLE[p.type].label)}${p.detail ? ` · ${esc(p.detail)}` : ""}`;
+      }
       case "neighborhoods": {
         const f = o as AreaFeature;
         const opt = SHADE_OPTIONS.find((x) => x.value === metric)!;
@@ -962,7 +1291,48 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
 /* ---------------------------------------------------------- pieces */
 
-function InfoCard({ info, onClose, onFly, on3D }: { info: Info; onClose: () => void; onFly: () => void; on3D?: () => void }) {
+function WalkPanel({ w }: { w: WalkSummary }) {
+  const near = (x: { name: string; minutes: number } | null) =>
+    x ? (
+      <>
+        {x.name} <span className={x.minutes <= 10 ? "text-emerald-300" : x.minutes <= 20 ? "text-amber-300" : "text-red-300"}>· ~{x.minutes} min</span>
+      </>
+    ) : (
+      "—"
+    );
+  return (
+    <div className="mt-4 rounded-lg border border-gold/30 bg-gold/[0.06] p-3 text-sm">
+      <p className="text-[11px] font-semibold uppercase tracking-widest text-gold">Within a 10-minute walk</p>
+      <ul className="mt-2 space-y-1">
+        <li>📚 Nearest library: {near(w.library)}</li>
+        <li>🏫 Nearest school: {near(w.school)}</li>
+        <li>🏛️ Nearest landmark: {near(w.landmark)}</li>
+      </ul>
+      <p className="mt-2 text-xs text-parchment/70">
+        In the gold ring: {w.librariesNear} libraries · {w.schoolsNear} schools · {w.landmarksNear} landmarks · {w.saferCrossings} safer
+        crossings
+        {w.priorityIntersections > 0 && ` · ${w.priorityIntersections} Vision Zero priority intersections`}.
+      </p>
+      <p className={`mt-1 text-xs ${w.pedKilled ? "text-red-300" : "text-parchment/70"}`}>
+        Pedestrian crashes nearby (last 2 years): {w.pedInjured} injured{w.pedKilled ? `, ${w.pedKilled} killed` : ""}.
+      </p>
+    </div>
+  );
+}
+
+function InfoCard({
+  info,
+  walk,
+  onClose,
+  onFly,
+  on3D,
+}: {
+  info: Info;
+  walk: WalkSummary | null;
+  onClose: () => void;
+  onFly: () => void;
+  on3D?: () => void;
+}) {
   const ds = DATASETS[info.source];
   return (
     <div className="absolute right-4 top-4 z-10 max-h-[calc(100%-2rem)] w-[min(420px,calc(100%-2rem))] overflow-y-auto rounded-xl border border-parchment/15 bg-ink/95 shadow-2xl backdrop-blur">
@@ -987,6 +1357,7 @@ function InfoCard({ info, onClose, onFly, on3D }: { info: Info; onClose: () => v
             </tbody>
           </table>
         )}
+        {walk && <WalkPanel w={walk} />}
         <p className="mt-3 text-xs text-parchment/60">
           {info.links.map((l) => (
             <a key={l.href} href={l.href} target="_blank" rel="noreferrer" className="mr-2 underline hover:text-gold">
