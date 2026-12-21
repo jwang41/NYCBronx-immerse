@@ -252,9 +252,9 @@ export function BronxImmerseStory() {
 
       {/* Scrollytelling: chapters on the left, a sticky 3D camera on the right. */}
       <section className="relative mx-auto grid max-w-7xl gap-0 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] md:gap-10 md:px-6">
-        <div className="sticky top-0 z-10 h-[45vh] md:order-2 md:h-screen md:py-6">
+        <div className="sticky top-0 z-10 h-[45vh] md:order-2 md:h-screen md:pb-6 md:pt-20">
           <Map3DView site={targets[active] ?? targets[0]} pose={chapter.pose} className="h-full w-full md:rounded-2xl" />
-          <div className="pointer-events-none absolute right-4 top-4 flex gap-1.5 md:top-10">
+          <div className="pointer-events-none absolute left-1/2 top-4 flex -translate-x-1/2 gap-1.5 md:top-24">
             {story.chapters.map((_, i) => (
               <span key={i} className={`h-1.5 w-6 rounded-full ${i === active ? "bg-gold" : "bg-parchment/30"}`} />
             ))}
@@ -263,7 +263,7 @@ export function BronxImmerseStory() {
             href={googleEarthUrl(chapter.lat, chapter.lng, chapter.pose.range, chapter.pose.heading, chapter.pose.tilt)}
             target="_blank"
             rel="noreferrer"
-            className="absolute bottom-4 right-4 rounded-full bg-ink/80 px-4 py-2 text-xs font-semibold text-parchment backdrop-blur hover:text-gold md:bottom-10"
+            className="absolute left-4 top-4 rounded-full bg-ink/80 px-4 py-2 text-xs font-semibold text-parchment backdrop-blur hover:text-gold md:top-24"
           >
             🌍 Google Earth
           </a>

@@ -87,7 +87,7 @@ export function Map3DView({ site, pose, orbit = false, className = "", showContr
       <div ref={container} className="h-full w-full" />
       {error && <MapNotice message={error} />}
       {showControls && !error && (
-        <div className="absolute bottom-4 left-4 flex gap-2">
+        <div className="absolute bottom-12 left-4 flex gap-2">
           <button
             onClick={() => setOrbiting((o) => !o)}
             className="rounded-full bg-ink/80 px-4 py-2 text-xs font-semibold text-gold backdrop-blur hover:bg-gold hover:text-ink"
