@@ -118,6 +118,12 @@ This is a live housing map of the Bronx built from **NYC Open Data**, queried di
 
 Datasets without a borough column are queried by bounding box, then clipped to the Bronx neighborhood boundaries in the browser.
 
+**Nonprofits (IRS 501(c)(3)).** This layer isn't on NYC Open Data. It comes from the IRS *Exempt Organizations Business Master File* (`eo_ny.csv`): every 501(c)(3) with a Bronx ZIP code (104xx). The IRS file has no coordinates, so `scripts/build-bronx-nonprofits.mts` looks up each address with NYC Planning's GeoSearch and keeps only exact matches on a Bronx tax lot. PO boxes and unmatched addresses are counted but not mapped. The result is committed as `public/data/bronx-nonprofits.json` and loaded by the page. Dots are colored by NTEE activity group (religion, human services, education, arts, housing & community development, youth & recreation, health, other), with category checkboxes. Info cards link to ProPublica's Nonprofit Explorer for filings. The IRS updates the file monthly; to refresh:
+
+```
+npx tsx scripts/build-bronx-nonprofits.mts
+```
+
 **Walk access for low-income households.** Every info card shows *Within a 10-minute walk*: the nearest library, school and landmark with estimated walking minutes, plus counts of safer crossings and pedestrian injuries inside a gold 640 m ring. Neighborhoods can be shaded by *average walk from affordable homes to the nearest library* or by *pedestrians injured*. A one-click *walk access view* preset sets this up. Walking times are estimates (straight-line distance × 1.25 at 80 m/min), not routed directions.
 
 **Google Earth / Earth Studio bridge.** Earth Studio has no API, so the hand-off is file based (`src/lib/earthExport.ts`):

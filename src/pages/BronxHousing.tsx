@@ -20,6 +20,7 @@ import {
   loadPedCrashes,
   loadCrossings,
   loadWalkLines,
+  loadNonprofits,
   addWalkStats,
   inAreas,
   nearest,
@@ -35,6 +36,8 @@ import {
   type Facility,
   type HeatProps,
   type Landmark,
+  type Nonprofit,
+  type NonprofitMeta,
   type ParkProps,
   type PedCrash,
   type Polygonal,
@@ -56,7 +59,11 @@ import {
   ERA_BUCKETS,
   HEAT_COLORS,
   LANDMARK_RING,
+  foundationLabel,
   metricValue,
+  NONPROFIT_CATEGORIES,
+  nonprofitCategoryOf,
+  nteeLabel,
   PARK_FILL,
   PRIORITY_COLOR,
   quantileBreaks,
@@ -120,6 +127,7 @@ type Selection =
   | { kind: "residential"; item: ResidentialBuilding }
   | { kind: "violations"; item: ViolationBuilding }
   | { kind: "facility"; item: Facility }
+  | { kind: "nonprofit"; item: Nonprofit }
   | { kind: "landmark"; item: Landmark }
   | { kind: "area"; item: AreaFeature }
   | { kind: "park"; item: ParkFeature }
@@ -138,6 +146,8 @@ interface Loaded {
   residential: ResidentialBuilding[];
   violations: ViolationBuilding[];
   facilities: Facility[];
+  nonprofits: Nonprofit[];
+  nonprofitMeta: NonprofitMeta | null;
   landmarks: Landmark[];
   parks: GeoJSON.FeatureCollection<Polygonal, ParkProps> | null;
   heat: GeoJSON.FeatureCollection<Polygonal, HeatProps> | null;
@@ -146,6 +156,7 @@ interface Loaded {
 }
 
 const PLACE_LAYERS: { key: LayerKey; label: string; source: keyof typeof DATASETS }[] = [
+  { key: "nonprofits", label: "Nonprofits (IRS 501(c)(3))", source: "nonprofits" },
   { key: "facilities", label: "Community service sites", source: "facilities" },
   { key: "landmarks", label: "Landmarks (LPC)", source: "landmarks" },
   { key: "parks", label: "Parks", source: "parks" },
@@ -214,6 +225,8 @@ export default function BronxHousing() {
     residential: [],
     violations: [],
     facilities: [],
+    nonprofits: [],
+    nonprofitMeta: null,
     landmarks: [],
     parks: null,
     heat: null,
@@ -224,6 +237,7 @@ export default function BronxHousing() {
   const [loadedAt, setLoadedAt] = useState("");
 
   const [visible, setVisible] = useState<Record<LayerKey, boolean>>({
+    nonprofits: true,
     facilities: true,
     landmarks: true,
     parks: true,
@@ -248,6 +262,9 @@ export default function BronxHousing() {
   });
   const [categoryOn, setCategoryOn] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(CATEGORIES.map((c) => [c.key, true])),
+  );
+  const [nonprofitOn, setNonprofitOn] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(NONPROFIT_CATEGORIES.map((c) => [c.key, true])),
   );
   const [operator, setOperator] = useState<Operator>("all");
   const [metric, setMetric] = useState<ShadeMetric>("affordableUnits");
@@ -285,6 +302,7 @@ export default function BronxHousing() {
       track("parks", loadParks(), (parks) => ({ parks })),
       track("heat", loadHeat(), (heat) => ({ heat })),
       track("facilities", loadFacilities(ALL_FACILITY_GROUPS), (facilities) => ({ facilities })),
+      track("nonprofits", loadNonprofits(), ({ items, meta }) => ({ nonprofits: items, nonprofitMeta: meta })),
       track("affordable", loadAffordable(), (affordable) => ({ affordable })),
       track("violations", loadViolations(), (violations) => ({ violations })),
       track("residential", loadResidential(20), (residential) => ({ residential })),
@@ -416,8 +434,18 @@ export default function BronxHousing() {
     return counts;
   }, [operatorFacilities]);
 
+  const nonprofitCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const n of data.nonprofits) {
+      const k = nonprofitCategoryOf(n).key;
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    return counts;
+  }, [data.nonprofits]);
+
   const filtered = useMemo(
     () => ({
+      nonprofits: data.nonprofits.filter((n) => nonprofitOn[nonprofitCategoryOf(n).key]),
       facilities: operatorFacilities.filter((f) => categoryOn[categoryOf(f)?.key ?? ""]),
       affordable: data.affordable.filter(
         (b) => b.totalUnits >= minAffordable && (types[b.constructionType as keyof typeof types] ?? true),
@@ -425,7 +453,7 @@ export default function BronxHousing() {
       violations: data.violations.filter((b) => b.openClassC >= minHazards),
       residential: data.residential.filter((b) => b.units >= minHomes),
     }),
-    [operatorFacilities, categoryOn, data.affordable, data.violations, data.residential, minAffordable, types, minHazards, minHomes],
+    [data.nonprofits, nonprofitOn, operatorFacilities, categoryOn, data.affordable, data.violations, data.residential, minAffordable, types, minHazards, minHomes],
   );
 
   const totals = useMemo(
@@ -450,6 +478,7 @@ export default function BronxHousing() {
   const walkLineCount = (t: WalkLineProps["type"]) => bronxWalkLines?.features.filter((f) => f.properties.type === t).length;
 
   const layerCount: Partial<Record<LayerKey, number>> = {
+    nonprofits: filtered.nonprofits.length,
     facilities: filtered.facilities.length,
     landmarks: data.landmarks.length,
     parks: data.parks?.features.length,
@@ -500,6 +529,7 @@ export default function BronxHousing() {
         residential: filtered.residential,
         violations: filtered.violations,
         facilities: filtered.facilities,
+        nonprofits: filtered.nonprofits,
         landmarks: data.landmarks,
         parks: data.parks,
         heat: data.heat,
@@ -524,6 +554,7 @@ export default function BronxHousing() {
           residential: "residential",
           violations: "violations",
           facilities: "facility",
+          nonprofits: "nonprofit",
           landmarks: "landmark",
           parks: "park",
           heat: "heat",
@@ -591,6 +622,9 @@ export default function BronxHousing() {
       if (has(p.properties.name)) out.push({ label: p.properties.name, sub: `Park · ${p.properties.acres.toFixed(1)} acres`, sel: { kind: "park", item: p } });
     for (const f of data.facilities)
       if (has(f.name, f.address)) out.push({ label: f.name, sub: `${categoryOf(f)?.label ?? f.group} · ${f.address}`, sel: { kind: "facility", item: f } });
+    for (const n of data.nonprofits)
+      if (has(n.name, n.address, n.ein))
+        out.push({ label: n.name, sub: `Nonprofit · ${nonprofitCategoryOf(n).label} · ${n.address}`, sel: { kind: "nonprofit", item: n } });
     for (const b of data.affordable)
       if (has(b.projectName, b.address)) out.push({ label: b.address, sub: `Affordable · ${b.projectName}`, sel: { kind: "affordable", item: b } });
     for (const b of data.residential)
@@ -614,6 +648,11 @@ export default function BronxHousing() {
       for (const f of filtered.facilities) {
         const c = categoryOf(f);
         pts.push({ name: f.name, layer: c?.label ?? "Community sites", lat: f.lat, lng: f.lng, color: c?.color ?? [200, 200, 200, 255], description: `${f.type} · ${f.address}` });
+      }
+    if (visible.nonprofits)
+      for (const n of filtered.nonprofits) {
+        const c = nonprofitCategoryOf(n);
+        pts.push({ name: n.name, layer: `Nonprofits – ${c.label}`, lat: n.lat, lng: n.lng, color: c.color, description: `${n.address} · EIN ${n.ein} · ${nteeLabel(n.ntee)}` });
       }
     if (visible.affordable)
       for (const b of filtered.affordable)
@@ -665,7 +704,7 @@ export default function BronxHousing() {
               </Link>
               <h1 className="mt-2 font-serif text-3xl uppercase leading-tight tracking-wide">Bronx in 3D</h1>
               <p className="mt-1 text-parchment/60">
-                Housing, landmarks, parks and community services, live from NYC Open Data.
+                Housing, nonprofits, landmarks, parks and community services, from NYC Open Data and the IRS.
               </p>
             </div>
             <button onClick={() => setCollapsed(true)} title="Collapse panel" className="rounded border border-parchment/20 px-2 py-1 text-parchment/60 hover:text-gold">
@@ -765,6 +804,42 @@ export default function BronxHousing() {
                 </label>
               ))}
             </div>
+          </section>
+
+          {/* Nonprofit categories */}
+          <section className={visible.nonprofits ? "" : "opacity-50"}>
+            <SectionTitle>Nonprofit categories</SectionTitle>
+            <div className="mb-2 flex items-center gap-2">
+              <button onClick={() => setNonprofitOn(Object.fromEntries(NONPROFIT_CATEGORIES.map((c) => [c.key, true])))} className="rounded-lg bg-parchment/10 px-3 py-1 text-xs hover:text-gold">
+                All
+              </button>
+              <button onClick={() => setNonprofitOn(Object.fromEntries(NONPROFIT_CATEGORIES.map((c) => [c.key, false])))} className="rounded-lg bg-parchment/10 px-3 py-1 text-xs hover:text-gold">
+                None
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {NONPROFIT_CATEGORIES.map((c) => (
+                <label key={c.key} className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={nonprofitOn[c.key]}
+                    onChange={() => setNonprofitOn((s) => ({ ...s, [c.key]: !s[c.key] }))}
+                    className="accent-[#c9a227]"
+                  />
+                  <Swatch color={c.color} round />
+                  <span className="flex-1">{c.label}</span>
+                  <span className="text-xs text-parchment/40">({fmt(nonprofitCounts.get(c.key) ?? 0)})</span>
+                </label>
+              ))}
+            </div>
+            {data.nonprofitMeta && (
+              <p className="mt-2 text-[11px] text-parchment/45">
+                {fmt(data.nonprofitMeta.counts.mapped)} of {fmt(data.nonprofitMeta.counts.bronx501c3)} Bronx 501(c)(3) organizations
+                are on the map. The rest list a PO box ({fmt(data.nonprofitMeta.counts.poBoxes)}) or an address the city's
+                address directory couldn't match ({fmt(data.nonprofitMeta.counts.unmatched)}). Locations are the mailing address
+                the IRS has on file. IRS file dated {data.nonprofitMeta.irsFileDate}.
+              </p>
+            )}
           </section>
 
           {/* Categories */}
@@ -938,7 +1013,7 @@ export default function BronxHousing() {
           </section>
 
           <footer className="border-t border-parchment/10 pt-4 text-[11px] text-parchment/40">
-            Data: NYC Open Data (HPD, DCP, LPC, NYC Parks, DOHMH, DOT, NYPD), queried live{loadedAt && ` at ${loadedAt}`}. Map:
+            Data: NYC Open Data (HPD, DCP, LPC, NYC Parks, DOHMH, DOT, NYPD), queried live, and the IRS Exempt Organizations file (nonprofits){loadedAt && ` at ${loadedAt}`}. Map:
             Google. Affordable housing covers projects started since 2014; some addresses are withheld for safety. Walking
             times are estimates (straight-line distance × 1.25 at 3 mph), not routed directions.
           </footer>
@@ -1066,6 +1141,31 @@ function describe(s: Selection, stats: Map<string, AreaStats>, ntaName: Map<stri
         ],
         links: [],
         source: "facilities",
+        point,
+      };
+    }
+    case "nonprofit": {
+      const n = s.item;
+      const money = (v: number) => (v ? `$${fmt(v)}` : "—");
+      const filed = n.taxPeriod.length === 6 ? `${n.taxPeriod.slice(4)}/${n.taxPeriod.slice(0, 4)}` : "";
+      return {
+        kicker: `Nonprofit · ${nonprofitCategoryOf(n).label}`,
+        title: n.name,
+        description: `IRS 501(c)(3) tax-exempt organization${n.rulingYear ? `, recognized in ${n.rulingYear}` : ""}.`,
+        rows: [
+          ["Address", `${n.address}, Bronx, NY ${n.zip}`],
+          ["Activity (NTEE)", nteeLabel(n.ntee)],
+          ["Type", foundationLabel(n.foundation)],
+          ["Revenue", filed ? `${money(n.revenue)} (tax year ending ${filed})` : "No Form 990 on file"],
+          ["Assets", filed ? money(n.assets) : "—"],
+          ["EIN", `${n.ein.slice(0, 2)}-${n.ein.slice(2)}`],
+          ["Neighborhood", ntaName.get(n.nta) ?? n.nta ?? "—"],
+        ],
+        links: [
+          { label: "Filings (ProPublica Nonprofit Explorer)", href: `https://projects.propublica.org/nonprofits/organizations/${Number(n.ein)}` },
+          ...zola(n.bbl),
+        ],
+        source: "nonprofits",
         point,
       };
     }
@@ -1241,6 +1341,10 @@ function tooltip({ object, layer }: PickingInfo, stats: Map<string, AreaStats>, 
       case "facilities": {
         const f = o as Facility;
         return `<b>${esc(f.name)}</b><br/>${esc(categoryOf(f)?.label ?? f.group)} · ${esc(f.type)}`;
+      }
+      case "nonprofits": {
+        const n = o as Nonprofit;
+        return `<b>${esc(n.name)}</b><br/>Nonprofit · ${esc(nonprofitCategoryOf(n).label)}<br/>${esc(n.address)}`;
       }
       case "parks": {
         const p = (o as ParkFeature).properties;

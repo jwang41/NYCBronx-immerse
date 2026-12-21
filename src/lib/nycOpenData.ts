@@ -28,12 +28,17 @@ export const DATASETS = {
   corridors: { id: "36nr-7fbp", name: "VZV Priority Corridors", agency: "DOT" },
   openStreets: { id: "uiay-nctu", name: "Open Streets Locations", agency: "DOT" },
   trails: { id: "vjbm-hsyr", name: "Parks Trails", agency: "NYC Parks" },
+  // Not on NYC Open Data: IRS file, geocoded by scripts/build-bronx-nonprofits.mts
+  nonprofits: { id: "irs-eo-bmf", name: "Exempt Organizations Business Master File (501(c)(3))", agency: "IRS" },
 } as const;
 
 /** Bronx bounding box for datasets without a borough column (filtered to the real boundary in the app). */
 const BRONX_BOX = "40.918, -73.934, 40.785, -73.765";
 
-export const datasetPage = (id: string) => `https://data.cityofnewyork.us/d/${id}`;
+const EXTERNAL_PAGES: Record<string, string> = {
+  "irs-eo-bmf": "https://www.irs.gov/charities-non-profits/exempt-organizations-business-master-file-extract-eo-bmf",
+};
+export const datasetPage = (id: string) => EXTERNAL_PAGES[id] ?? `https://data.cityofnewyork.us/d/${id}`;
 
 async function soda<T>(id: string, params: Record<string, string>, ext: "json" | "geojson" = "json"): Promise<T> {
   const url = `${BASE}/${id}.${ext}?${new URLSearchParams(params)}`;
@@ -318,6 +323,70 @@ export async function loadFacilities(groups: string[]): Promise<Facility[]> {
     capacity: r.capacity ? `${r.capacity} ${r.captype ?? ""}`.trim() : "",
     nta: r.nta2020 || "",
   }));
+}
+
+/* ---------------------------------------------------- IRS nonprofits */
+
+export interface Nonprofit {
+  kind: "nonprofit";
+  id: string;
+  ein: string;
+  name: string;
+  address: string;
+  zip: string;
+  /** NTEE code, e.g. "X20"; the first letter is the major group. Empty if the IRS has none. */
+  ntee: string;
+  rulingYear: number;
+  /** IRS foundation code, e.g. "10" church, "15"/"16" public charity, "04" private foundation. */
+  foundation: string;
+  revenue: number;
+  assets: number;
+  /** Latest tax period on file, "YYYYMM", or "" if the organization doesn't file a 990. */
+  taxPeriod: string;
+  lat: number;
+  lng: number;
+  bbl: string;
+  nta: string;
+}
+
+export interface NonprofitMeta {
+  irsFileDate: string;
+  generated: string;
+  counts: { bronx501c3: number; mapped: number; poBoxes: number; unmatched: number };
+}
+
+/**
+ * Bronx IRS 501(c)(3) organizations, pre-geocoded into public/data/bronx-nonprofits.json
+ * (the IRS file has no coordinates). Rebuild with `npx tsx scripts/build-bronx-nonprofits.mts`.
+ */
+export async function loadNonprofits(): Promise<{ items: Nonprofit[]; meta: NonprofitMeta }> {
+  const base = (import.meta.env?.BASE_URL as string | undefined) ?? "/";
+  const res = await fetch(`${base}data/bronx-nonprofits.json`);
+  if (!res.ok) throw new Error(`Nonprofit data returned HTTP ${res.status}`);
+  const j = (await res.json()) as NonprofitMeta & { fields: string[]; rows: (string | number)[][] };
+  const at = Object.fromEntries(j.fields.map((f, i) => [f, i]));
+  const items = j.rows.map((r): Nonprofit => {
+    const v = (f: string) => r[at[f]];
+    return {
+      kind: "nonprofit",
+      id: `np-${v("ein")}`,
+      ein: String(v("ein")),
+      name: titleCase(String(v("name"))),
+      address: titleCase(String(v("address"))),
+      zip: String(v("zip")),
+      ntee: String(v("ntee")),
+      rulingYear: num(v("rulingYear")),
+      foundation: String(v("foundation")),
+      revenue: num(v("revenue")),
+      assets: num(v("assets")),
+      taxPeriod: String(v("taxPeriod") ?? ""),
+      lat: num(v("lat")),
+      lng: num(v("lng")),
+      bbl: String(v("bbl")),
+      nta: String(v("nta")),
+    };
+  });
+  return { items, meta: { irsFileDate: j.irsFileDate, generated: j.generated, counts: j.counts } };
 }
 
 export async function loadLandmarks(): Promise<Landmark[]> {

@@ -9,6 +9,7 @@ import type {
   CrossingType,
   Facility,
   HeatProps,
+  Nonprofit,
   Landmark,
   ParkProps,
   PedCrash,
@@ -69,6 +70,43 @@ export const CATEGORIES: { key: string; label: string; groups: string[]; color: 
 export const ALL_FACILITY_GROUPS = CATEGORIES.flatMap((c) => c.groups);
 const GROUP_TO_CATEGORY = new Map(CATEGORIES.flatMap((c) => c.groups.map((g) => [g, c] as const)));
 export const categoryOf = (f: Facility) => GROUP_TO_CATEGORY.get(f.group);
+
+/* --------------------------------------------- IRS nonprofit categories */
+
+/** App categories built from NTEE major groups (first letter of the IRS NTEE code). */
+export const NONPROFIT_CATEGORIES: { key: string; label: string; letters: string; color: RGBA }[] = [
+  { key: "religion", label: "Religion", letters: "X", color: [167, 139, 250, 255] },
+  { key: "human", label: "Human services, jobs & food", letters: "PIJKM", color: [244, 114, 182, 255] },
+  { key: "education", label: "Education", letters: "B", color: [96, 165, 250, 255] },
+  { key: "arts", label: "Arts & culture", letters: "A", color: [251, 146, 60, 255] },
+  { key: "housing", label: "Housing & community development", letters: "LS", color: [250, 204, 21, 255] },
+  { key: "youth", label: "Youth, sports & recreation", letters: "ON", color: [45, 212, 191, 255] },
+  { key: "health", label: "Health & mental health", letters: "EFGH", color: [248, 113, 113, 255] },
+  { key: "other", label: "Other or not classified", letters: "", color: [214, 211, 209, 255] },
+];
+const OTHER_NONPROFIT = NONPROFIT_CATEGORIES[NONPROFIT_CATEGORIES.length - 1];
+export const nonprofitCategoryOf = (n: Nonprofit) =>
+  (n.ntee && NONPROFIT_CATEGORIES.find((c) => c.letters.includes(n.ntee[0]) && c.letters)) || OTHER_NONPROFIT;
+
+const NTEE_MAJOR: Record<string, string> = {
+  A: "Arts, culture & humanities", B: "Education", C: "Environment", D: "Animal-related", E: "Health care",
+  F: "Mental health & crisis intervention", G: "Diseases & disorders", H: "Medical research", I: "Crime & legal",
+  J: "Employment", K: "Food, agriculture & nutrition", L: "Housing & shelter", M: "Public safety & disaster relief",
+  N: "Recreation & sports", O: "Youth development", P: "Human services", Q: "International affairs",
+  R: "Civil rights & advocacy", S: "Community improvement", T: "Philanthropy & grantmaking", U: "Science & technology",
+  V: "Social science", W: "Public & societal benefit", X: "Religion-related", Y: "Mutual & membership benefit", Z: "Unknown",
+};
+export const nteeLabel = (code: string) => (code ? `${NTEE_MAJOR[code[0]] ?? "Other"} (${code})` : "Not classified by the IRS");
+
+const FOUNDATION_TYPES: Record<string, string> = {
+  "00": "Not classified", "02": "Private operating foundation", "03": "Private operating foundation",
+  "04": "Private non-operating foundation", "09": "Suspense", "10": "Church", "11": "School",
+  "12": "Hospital or medical research", "13": "Supports a government college", "14": "Government unit",
+  "15": "Public charity (broad public support)", "16": "Public charity (gross receipts)", "17": "Supporting organization",
+  "18": "Public safety testing", "21": "Supporting organization (type I)", "22": "Supporting organization (type II)",
+  "23": "Supporting organization (type III)", "24": "Supporting organization (type III)",
+};
+export const foundationLabel = (code: string) => FOUNDATION_TYPES[code] ?? (code ? `IRS code ${code}` : "—");
 
 export const LANDMARK_RING: RGBA = [214, 120, 24, 255];
 export const PARK_FILL: RGBA = [46, 160, 67, 150];
@@ -156,6 +194,7 @@ export function rampColor(value: number, breaks: number[]): RGBA {
 /* ------------------------------------------------------------ layers */
 
 export type LayerKey =
+  | "nonprofits"
   | "facilities"
   | "landmarks"
   | "parks"
@@ -177,6 +216,7 @@ export interface LayerInputs {
   residential: ResidentialBuilding[];
   violations: ViolationBuilding[];
   facilities: Facility[];
+  nonprofits: Nonprofit[];
   landmarks: Landmark[];
   parks: GeoJSON.FeatureCollection<Polygonal, ParkProps> | null;
   heat: GeoJSON.FeatureCollection<Polygonal, HeatProps> | null;
@@ -399,6 +439,28 @@ export function buildLayers(i: LayerInputs): Layer[] {
         getLineColor: [120, 0, 10, 220],
         lineWidthMinPixels: 0.5,
         getFillColor: VIOLATION_COLOR,
+      }),
+    );
+  }
+
+  if (i.visible.nonprofits) {
+    // Smaller dots with a dark outline, so they read differently from city service sites (white outline).
+    layers.push(
+      new ScatterplotLayer<Nonprofit>({
+        id: "nonprofits",
+        data: i.nonprofits,
+        pickable: true,
+        autoHighlight: true,
+        highlightColor: [255, 255, 255, 255],
+        getPosition: (d) => [d.lng, d.lat],
+        radiusUnits: "pixels",
+        getRadius: (d) => (d.id === i.selectedId ? 8 : 4),
+        stroked: true,
+        lineWidthUnits: "pixels",
+        getLineWidth: 1,
+        getLineColor: [20, 16, 10, 230],
+        getFillColor: (d) => nonprofitCategoryOf(d).color,
+        updateTriggers: { getRadius: i.selectedId },
       }),
     );
   }
