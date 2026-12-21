@@ -7,7 +7,7 @@ import { download, googleEarthUrl } from "@/lib/earthExport";
 import { MapNotice } from "@/components/WorldMap";
 
 /**
- * Orbit Studio: an Earth Studio-style "Orbit" shot over Google Photorealistic 3D Tiles.
+ * Orbit Studio: Earth Studio-style "Orbit" and "Spiral" shots over Google Photorealistic 3D Tiles.
  * The camera is driven frame by frame (not flyCameraAround) so the timeline can play,
  * pause and scrub deterministically, and shots can be recorded to video.
  */
@@ -23,10 +23,20 @@ interface Target {
   heading: number;
 }
 
+type ShotMode = "orbit" | "spiralIn" | "spiralOut";
+
+const MODES: { value: ShotMode; label: string; template: string; hint: string }[] = [
+  { value: "orbit", label: "◯ Orbit", template: "Orbit", hint: "Circle the site at a constant height." },
+  { value: "spiralIn", label: "🌀 Spiral in", template: "Spiral", hint: "Start high and look down, then sweep in and down while circling." },
+  { value: "spiralOut", label: "🌀 Spiral out", template: "Spiral", hint: "Start close at eye level, then rise and pull away while circling." },
+];
+
 interface Shot {
+  mode: ShotMode;
   range: number;
   rangeEnd: number;
   tilt: number;
+  tiltEnd: number;
   heading: number;
   degrees: number;
   direction: 1 | -1;
@@ -48,15 +58,28 @@ const heritageTargets: Target[] = sites.map((s) => ({
   ...s.camera,
 }));
 
-const defaultShot = (t: Target): Shot => ({
-  range: t.range,
-  rangeEnd: t.range,
-  tilt: t.tilt,
-  heading: t.heading,
-  degrees: 360,
-  direction: 1,
-  duration: 20,
-  easing: "linear",
+/** Default shot for a target. Spirals scale from the site's normal viewing distance. */
+function makeShot(mode: ShotMode, t: Target): Shot {
+  const base = { mode, heading: t.heading, direction: 1 as const };
+  const high = Math.min(Math.max(t.range * 6, 2500), 12000); // far, near top-down
+  const close = Math.max(Math.round(t.range * 0.55), 120); // close, near eye level
+  switch (mode) {
+    case "orbit":
+      return { ...base, range: t.range, rangeEnd: t.range, tilt: t.tilt, tiltEnd: t.tilt, degrees: 360, duration: 20, easing: "linear" };
+    case "spiralIn":
+      return { ...base, range: high, rangeEnd: close, tilt: 15, tiltEnd: 72, degrees: 540, duration: 24, easing: "ease" };
+    case "spiralOut":
+      return { ...base, range: close, rangeEnd: high, tilt: 72, tiltEnd: 15, degrees: 540, duration: 24, easing: "ease" };
+  }
+}
+
+/** Same shot type and timing on a new target (used by the playlist and the target picker). */
+const retarget = (s: Shot, t: Target): Shot => ({
+  ...makeShot(s.mode, t),
+  degrees: s.degrees,
+  duration: s.duration,
+  direction: s.direction,
+  easing: s.easing,
 });
 
 /** Camera pose at normalized time p (0–1). */
@@ -64,8 +87,9 @@ function poseAt(t: Target, s: Shot, p: number) {
   const e = EASE[s.easing](Math.min(1, Math.max(0, p)));
   return {
     center: { lat: t.lat, lng: t.lng, altitude: 0 },
-    range: s.range + (s.rangeEnd - s.range) * e,
-    tilt: s.tilt,
+    // Geometric interpolation keeps big height changes feeling even (no slow crawl near the ground).
+    range: s.range * Math.pow(s.rangeEnd / s.range, e),
+    tilt: s.tilt + (s.tiltEnd - s.tilt) * e,
     heading: (((s.heading + s.direction * s.degrees * e) % 360) + 360) % 360,
   };
 }
@@ -96,7 +120,9 @@ export default function OrbitStudio() {
     if (urlTarget) setTargetId(urlTarget.id);
   }, [urlTarget]);
 
-  const [shot, setShot] = useState<Shot>(() => defaultShot(target));
+  const [shot, setShot] = useState<Shot>(() =>
+    makeShot((["orbit", "spiralIn", "spiralOut"] as ShotMode[]).find((m) => m === params.get("mode")) ?? "orbit", target),
+  );
   const [time, setTime] = useState(0); // seconds
   const [playing, setPlaying] = useState(false);
   const [loop, setLoop] = useState(true);
@@ -184,7 +210,7 @@ export default function OrbitStudio() {
     const next = group[(i + 1) % group.length];
     if (!next) return false;
     setTargetId(next.id);
-    setShot((s) => ({ ...defaultShot(next), degrees: s.degrees, duration: s.duration, direction: s.direction, easing: s.easing }));
+    setShot((s) => retarget(s, next));
     setTime(0);
     return true;
   }, [playlist, targets, target.id]);
@@ -221,7 +247,7 @@ export default function OrbitStudio() {
     if (!t) return;
     setPlaylist(null);
     setTargetId(id);
-    setShot((s) => ({ ...defaultShot(t), degrees: s.degrees, duration: s.duration, direction: s.direction, easing: s.easing }));
+    setShot((s) => retarget(s, t));
     setTime(0);
     if (params.get("lat")) setParams({}, { replace: true });
   };
@@ -277,20 +303,23 @@ export default function OrbitStudio() {
 
   /* ------------------------------------------------------ export */
   const exportSettings = () => {
-    const altitude = Math.round(shot.range * Math.cos((shot.tilt * Math.PI) / 180));
-    const radius = Math.round(shot.range * Math.sin((shot.tilt * Math.PI) / 180));
+    const geom = (range: number, tilt: number) => ({
+      radius_m: Math.round(range * Math.sin((tilt * Math.PI) / 180)),
+      camera_altitude_above_target_m: Math.round(range * Math.cos((tilt * Math.PI) / 180)),
+      camera_range_m: range,
+      tilt_deg: tilt,
+    });
+    const template = MODES.find((m) => m.value === shot.mode)!.template;
     download(
-      `${target.id}-orbit.json`,
+      `${target.id}-${shot.mode}.json`,
       JSON.stringify(
         {
-          note: "Earth Studio > New Project > Quick Start > Orbit. Enter these values; Earth Studio has no import API.",
+          note: `Earth Studio > New Project > Quick Start > ${template}. Enter these values; Earth Studio has no import API.`,
+          shot_type: shot.mode,
           target: { name: target.name, latitude: target.lat, longitude: target.lng },
           orbit: {
-            radius_m: radius,
-            camera_altitude_above_target_m: altitude,
-            camera_range_m: shot.range,
-            camera_range_end_m: shot.rangeEnd,
-            tilt_deg: shot.tilt,
+            start: geom(shot.range, shot.tilt),
+            end: geom(shot.rangeEnd, shot.tiltEnd),
             start_heading_deg: shot.heading,
             rotation_deg: shot.degrees * shot.direction,
             duration_s: shot.duration,
@@ -371,17 +400,46 @@ export default function OrbitStudio() {
             {!bronx.length && <p className="text-[11px] text-parchment/40">Loading Bronx landmarks and neighborhoods…</p>}
           </Group>
 
+          <Group title="Shot type">
+            <div className="flex flex-wrap gap-2">
+              {MODES.map((m) => (
+                <Toggle
+                  key={m.value}
+                  on={shot.mode === m.value}
+                  onClick={() => {
+                    setShot(makeShot(m.value, target));
+                    setTime(0);
+                  }}
+                >
+                  {m.label}
+                </Toggle>
+              ))}
+            </div>
+            <p className="text-[11px] text-parchment/50">{MODES.find((m) => m.value === shot.mode)!.hint}</p>
+          </Group>
+
           <Group title="Camera">
-            <Slider label="Range (distance)" unit="m" value={shot.range} min={80} max={6000} step={10} onChange={(v) => setShot((s) => ({ ...s, range: v, rangeEnd: s.rangeEnd === s.range ? v : s.rangeEnd }))} />
-            <Slider label="Push-in to" unit="m" value={shot.rangeEnd} min={80} max={6000} step={10} onChange={(v) => set("rangeEnd", v)} />
-            <Slider label="Tilt" unit="°" value={shot.tilt} min={0} max={85} step={1} onChange={(v) => set("tilt", v)} />
+            {shot.mode === "orbit" ? (
+              <>
+                <Slider label="Range (distance)" unit="m" value={shot.range} min={80} max={6000} step={10} onChange={(v) => setShot((s) => ({ ...s, range: v, rangeEnd: s.rangeEnd === s.range ? v : s.rangeEnd }))} />
+                <Slider label="Push-in to" unit="m" value={shot.rangeEnd} min={80} max={6000} step={10} onChange={(v) => set("rangeEnd", v)} />
+                <Slider label="Tilt" unit="°" value={shot.tilt} min={0} max={85} step={1} onChange={(v) => setShot((s) => ({ ...s, tilt: v, tiltEnd: v }))} />
+              </>
+            ) : (
+              <>
+                <Slider label="Start distance" unit="m" value={shot.range} min={80} max={12000} step={20} onChange={(v) => set("range", v)} />
+                <Slider label="End distance" unit="m" value={shot.rangeEnd} min={80} max={12000} step={20} onChange={(v) => set("rangeEnd", v)} />
+                <Slider label="Start tilt" unit="°" value={shot.tilt} min={0} max={85} step={1} onChange={(v) => set("tilt", v)} />
+                <Slider label="End tilt" unit="°" value={shot.tiltEnd} min={0} max={85} step={1} onChange={(v) => set("tiltEnd", v)} />
+              </>
+            )}
             <Slider label="Start heading" unit="°" value={shot.heading} min={0} max={359} step={1} onChange={(v) => set("heading", v)} />
             <p className="font-mono text-[11px] text-parchment/50">
-              orbit radius ≈ {radius} m · altitude ≈ {altitude} m
+              now: radius ≈ {radius} m · altitude ≈ {altitude} m
             </p>
           </Group>
 
-          <Group title="Orbit">
+          <Group title={shot.mode === "orbit" ? "Orbit" : "Spiral"}>
             <Slider label="Rotation" unit="°" value={shot.degrees} min={30} max={720} step={15} onChange={(v) => set("degrees", v)} />
             <div className="flex gap-2">
               <Toggle on={shot.direction === 1} onClick={() => set("direction", 1)}>
@@ -400,13 +458,13 @@ export default function OrbitStudio() {
                 Ease in/out
               </Toggle>
             </div>
-            <button onClick={() => setShot(defaultShot(target))} className="text-xs text-parchment/50 underline hover:text-gold">
+            <button onClick={() => setShot((s) => makeShot(s.mode, target))} className="text-xs text-parchment/50 underline hover:text-gold">
               Reset to site defaults
             </button>
           </Group>
 
           <Group title="Playlist">
-            <p className="text-[11px] text-parchment/50">Orbit every site in a group, one after another.</p>
+            <p className="text-[11px] text-parchment/50">Play the current shot on every site in a group, one after another.</p>
             <div className="flex flex-wrap gap-2">
               {[...new Set(targets.map((t) => t.group))].map((g) => (
                 <Toggle
@@ -420,7 +478,7 @@ export default function OrbitStudio() {
                     const first = targets.find((t) => t.group === g)!;
                     setPlaylist(g);
                     setTargetId(first.id);
-                    setShot((s) => ({ ...defaultShot(first), degrees: s.degrees, duration: s.duration, direction: s.direction, easing: s.easing }));
+                    setShot((s) => retarget(s, first));
                     setTime(0);
                     setPlaying(true);
                   }}
