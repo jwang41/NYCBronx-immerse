@@ -87,6 +87,12 @@ export default function SitePage() {
           ← Back to map
         </Link>
         <div className="flex gap-2">
+          <Link
+            to={`/orbit?site=${site.slug}`}
+            className="rounded-full bg-ink/70 px-4 py-2 text-xs font-semibold text-parchment backdrop-blur hover:text-gold"
+          >
+            🎬 Orbit
+          </Link>
           <Toggle on={narrate} onClick={() => setNarrate((n) => !n)} label={narrate ? "🔊 Narrating" : "🔈 Narrate"} />
           <Toggle on={autoTour} onClick={() => setAutoTour((a) => !a)} label={autoTour ? "■ Stop tour" : "▶ Auto tour"} />
         </div>

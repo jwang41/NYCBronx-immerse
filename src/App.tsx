@@ -5,6 +5,8 @@ import SitePage from "./pages/SitePage";
 
 // deck.gl is large, so the Bronx map loads only when someone opens it.
 const BronxHousing = lazy(() => import("./pages/BronxHousing"));
+const OrbitStudio = lazy(() => import("./pages/OrbitStudio"));
+const loading = <p className="grid h-screen place-items-center text-parchment/60">Loading…</p>;
 
 export default function App() {
   return (
@@ -15,8 +17,16 @@ export default function App() {
         <Route
           path="/bronx"
           element={
-            <Suspense fallback={<p className="grid h-screen place-items-center text-parchment/60">Loading Bronx map…</p>}>
+            <Suspense fallback={loading}>
               <BronxHousing />
+            </Suspense>
+          }
+        />
+        <Route
+          path="/orbit"
+          element={
+            <Suspense fallback={loading}>
+              <OrbitStudio />
             </Suspense>
           }
         />

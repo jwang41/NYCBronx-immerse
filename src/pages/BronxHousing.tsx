@@ -1007,6 +1007,12 @@ function InfoCard({ info, onClose, onFly, on3D }: { info: Info; onClose: () => v
               ◈ Photorealistic 3D
             </button>
           )}
+          <Link
+            to={`/orbit?lat=${info.point.lat.toFixed(6)}&lng=${info.point.lng.toFixed(6)}&name=${encodeURIComponent(info.title)}`}
+            className="rounded-full bg-parchment/10 px-3 py-1.5 text-xs font-semibold hover:text-gold"
+          >
+            🎬 Orbit Studio
+          </Link>
           <a
             href={googleEarthUrl(info.point.lat, info.point.lng, 600, 20, 60)}
             target="_blank"

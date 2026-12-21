@@ -32,6 +32,12 @@ export default function Home() {
           >
             New: Bronx Housing in 3D →
           </Link>
+          <Link
+            to="/orbit"
+            className="rounded-full border border-parchment/30 px-5 py-2 text-sm font-semibold text-parchment hover:border-gold hover:text-gold"
+          >
+            🎬 Orbit Studio →
+          </Link>
           <p className="text-sm text-parchment/50">
             {sites.length} sites · {usedRegions.length} regions
           </p>
