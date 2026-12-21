@@ -6,6 +6,7 @@ import { importLibrary, MAP_ID } from "@/lib/googleMaps";
 import {
   aggregateByArea,
   centroid,
+  containsPoint,
   DATASETS,
   datasetPage,
   loadAffordable,
@@ -78,6 +79,7 @@ import {
 import { buildKml, buildShotList, download, googleEarthUrl, type ExportPoint, type ShotStop } from "@/lib/earthExport";
 import { Map3DView } from "@/components/Map3DView";
 import { MapNotice } from "@/components/WorldMap";
+import { storySlug } from "@/lib/bronxStories";
 
 /* ------------------------------------------------------------ camera */
 
@@ -496,6 +498,21 @@ export default function BronxHousing() {
   };
 
   const selectedId = selected ? itemId(selected) : null;
+
+  /** The residential neighborhood a selection belongs to, for its "Immerse" story link. */
+  const storyFor = (s: Selection): { slug: string; name: string } | undefined => {
+    const areas = data.neighborhoods?.features ?? [];
+    let area: AreaFeature | undefined;
+    if (s.kind === "area") area = s.item;
+    else if ("nta" in s.item && s.item.nta) {
+      const code = s.item.nta;
+      area = areas.find((f) => f.properties.code === code);
+    } else {
+      const p = pointOf(s);
+      area = areas.find((f) => containsPoint(f.geometry, [p.lng, p.lat]));
+    }
+    return area?.properties.residential ? { slug: storySlug(area.properties.name), name: area.properties.name } : undefined;
+  };
   const selectedPoint = selected && selected.kind !== "area" && selected.kind !== "heat" ? pointOf(selected) : null;
 
   /* -------------------------------------------- selection + camera */
@@ -697,6 +714,13 @@ export default function BronxHousing() {
       {/* ------------------------------------------------ sidebar */}
       {!collapsed && (
         <aside className="order-2 max-h-[52svh] w-full shrink-0 space-y-6 overflow-y-auto border-parchment/10 bg-ink p-5 text-sm md:order-1 md:max-h-none md:w-[380px] md:border-r">
+          <Link
+            to="/bronx/immerse"
+            className="block rounded-xl border border-gold/40 bg-gradient-to-r from-gold/20 to-transparent px-4 py-3 hover:border-gold"
+          >
+            <span className="block text-[11px] uppercase tracking-widest text-gold">Bronx Immerse</span>
+            <span className="block font-serif text-lg">▶ Fly through each neighborhood's story</span>
+          </Link>
           <header className="flex items-start justify-between gap-2">
             <div>
               <Link to="/" className="text-xs text-parchment/60 hover:text-gold">
@@ -1047,6 +1071,7 @@ export default function BronxHousing() {
             onClose={() => setSelected(null)}
             onFly={() => select(selected)}
             on3D={selected.kind === "area" || selected.kind === "heat" ? undefined : () => setShow3D(true)}
+            story={storyFor(selected)}
           />
         )}
 
@@ -1430,12 +1455,15 @@ function InfoCard({
   onClose,
   onFly,
   on3D,
+  story,
 }: {
   info: Info;
   walk: WalkSummary | null;
   onClose: () => void;
   onFly: () => void;
   on3D?: () => void;
+  /** Immersive story of the residential neighborhood this place is in. */
+  story?: { slug: string; name: string };
 }) {
   const ds = DATASETS[info.source];
   return (
@@ -1470,10 +1498,19 @@ function InfoCard({
           ))}
           Source:{" "}
           <a href={datasetPage(ds.id)} target="_blank" rel="noreferrer" className="underline hover:text-gold">
-            {ds.agency} · {ds.name} (NYC Open Data)
+            {ds.agency} · {ds.name}
+            {ds.agency === "IRS" ? "" : " (NYC Open Data)"}
           </a>
         </p>
         <div className="mt-4 flex flex-wrap gap-2">
+          {story && (
+            <Link
+              to={`/bronx/immerse/${story.slug}`}
+              className="rounded-full bg-gold px-3 py-1.5 text-xs font-semibold text-ink hover:brightness-110"
+            >
+              ▶ Immerse: {story.name}
+            </Link>
+          )}
           <button onClick={onFly} className="rounded-full bg-parchment/10 px-3 py-1.5 text-xs font-semibold hover:text-gold">
             ⌖ Fly here
           </button>

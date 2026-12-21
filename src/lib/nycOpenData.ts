@@ -396,7 +396,8 @@ export async function loadLandmarks(): Promise<Landmark[]> {
     $where: "borough='BX' AND latitude IS NOT NULL",
     $limit: "2000",
   });
-  return rows.map((r, i) => ({
+  // A few records (e.g. historic lampposts) have 0,0 instead of a location; leave them off the map.
+  return rows.filter((r) => num(r.latitude) !== 0 && num(r.longitude) !== 0).map((r, i) => ({
     kind: "landmark",
     id: r.lpc_lpnumb || `lm-${i}`,
     name: r.lpc_name || "Landmark",
