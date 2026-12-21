@@ -230,14 +230,17 @@ export function BronxImmerseStory() {
       </nav>
 
       {/* Hero: slow 3D orbit over the neighborhood. */}
-      <header className="relative h-[100svh]">
-        <Map3DView
-          site={{ slug: `${story.slug}-hero`, lat: story.lat, lng: story.lng }}
-          pose={{ range: 3200, tilt: 50, heading: 0 }}
-          orbit
-          showControls={false}
-          className="absolute inset-0 h-full w-full"
-        />
+      <header className="relative h-[100svh] bg-ink">
+        {/* Starts below the fixed nav so Google's own 3D control stays uncovered. */}
+        <div className="absolute inset-x-0 bottom-0 top-16">
+          <Map3DView
+            site={{ slug: `${story.slug}-hero`, lat: story.lat, lng: story.lng }}
+            pose={{ range: 3200, tilt: 50, heading: 0 }}
+            orbit
+            showControls={false}
+            className="h-full w-full"
+          />
+        </div>
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-ink via-ink/30 to-ink/40" />
         <div className="absolute inset-x-0 bottom-0 mx-auto max-w-7xl px-6 pb-16">
           <p className="text-xs uppercase tracking-[0.3em] text-gold">Bronx Immerse · {story.code}</p>
